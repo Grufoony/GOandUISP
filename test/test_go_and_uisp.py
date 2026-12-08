@@ -27,6 +27,15 @@ from goanduisp.core import (
 )
 from goanduisp.gasx import RESULT_COLUMNS, is_gasx, read_results, read_sessions
 from goanduisp.io import import_df
+from goanduisp.portal import (
+    RESOCONTO_COLUMNS,
+    ambiguous_names,
+    convert_resoconto,
+    output_prefix,
+    read_resoconto,
+    save_dbmeeting,
+    split_name,
+)
 
 NOW = datetime.now()
 if NOW.month > 9:
@@ -721,3 +730,474 @@ def test_rank_teams_jolly(top_results):
     assert jolly_points == 50 + 25 + 40 + 45 + 10
     assert rank_teams(df).to_dict() == {"CLUB X": points}
     assert rank_teams(df, use_jolly=True).to_dict() == {"CLUB X": points + jolly_points}
+
+
+# The entries exported by the UISP portal: every race is listed twice, women first
+RESOCONTO_HEADER = [
+    "Società",
+    "Struttura",
+    "Stato dell'iscrizione",
+    "Sezione",
+    "N° gara",
+    "Gara o specialità",
+    "Categoria",
+    "Ordine di uscita",
+    "Squadra",
+    "Ruolo",
+    "Atleta",
+    "Anno",
+    "Esercizio 1",
+    "Esercizio 2",
+    "Esercizio 3",
+    "Tempo d'iscrizione",
+    "Musica",
+    "Fuori gara",
+    "Stato",
+]
+RESOCONTO_PREAMBLE = [
+    "Resoconto delle iscrizioni;Trofeo di prova",
+    "Stato della manifestazione;Iscrizioni Chiuse;Iscrizioni;2;Scaricato il;01/01/2027 alle 10:00",
+    "",
+]
+MEDLEY_RELAY = "4x50 Mistaffetta Mista"
+FREESTYLE_RELAY = "4x50 Stile Libero"
+
+
+def _entry(club: str, athlete: str, year: int, number: int, race: str, **values) -> str:
+    """A line of a resoconto: an individual entry, or a leg of a relay if `Squadra` is given."""
+    row = {
+        "Società": club,
+        "Stato dell'iscrizione": "Confermata",
+        "Sezione": "Staffette" if "Squadra" in values else "Gare individuali",
+        "N° gara": number,
+        "Gara o specialità": race,
+        "Categoria": "M30",
+        "Atleta": athlete,
+        "Anno": year,
+        "Tempo d'iscrizione": "",
+        "Stato": "Confermata",
+    }
+    row.update(values)
+    return ";".join(str(row.get(column, "")) for column in RESOCONTO_HEADER)
+
+
+def _team(club: str, number: int, race: str, category: str, time: str, members: list):
+    """The lines of a relay team, one per (role, athlete)."""
+    return [
+        _entry(
+            club,
+            athlete,
+            1990,
+            number,
+            race,
+            Squadra=f"{club} A",
+            Ruolo=role,
+            Categoria=category,
+            **{"Tempo d'iscrizione": time},
+        )
+        for role, athlete in members
+    ]
+
+
+RESOCONTO_ENTRIES = [
+    _entry(
+        "NUOTO ALFA",
+        "Rossi Anna",
+        1990,
+        1,
+        "50 Stile Libero",
+        **{"Tempo d'iscrizione": "31.20"},
+    ),
+    _entry(
+        "NUOTO ALFA",
+        "Rossi Anna",
+        1990,
+        3,
+        "100 Dorso",
+        **{"Tempo d'iscrizione": "1:15.07"},
+    ),
+    # a race with women only is listed once: the sex comes from the other races of the athlete
+    _entry(
+        "NUOTO ALFA",
+        "Rossi Anna",
+        1990,
+        13,
+        "400 Stile Libero",
+        **{"Tempo d'iscrizione": "5:40.00"},
+    ),
+    _entry("NUOTO ALFA", "Solo Ugo", 1975, 13, "400 Stile Libero"),
+    _entry(
+        "NUOTO ALFA",
+        "Bianchi Luca",
+        1985,
+        2,
+        "50 Stile Libero",
+        **{"Tempo d'iscrizione": "0:28.50"},
+    ),
+    _entry("NUOTO ALFA", "Bianchi Luca", 1985, 4, "100 Dorso"),
+    _entry(
+        "NUOTO ALFA",
+        "Bianchi Luca",
+        1985,
+        6,
+        "200 Misti",
+        **{"Tempo d'iscrizione": "2,35,00"},
+    ),
+    _entry(
+        "NUOTO ALFA",
+        "Bianchi Luca",
+        1985,
+        15,
+        "50 Pinne",
+        **{"Tempo d'iscrizione": "25.00"},
+    ),
+    _entry("NUOTO ALFA", "  De Luca   Maria Pia ", 1970, 1, "50 Stile Libero"),
+    _entry(
+        "NUOTO ALFA", "Verdi Gian Marco", 1980, 2, "50 Stile Libero", Stato="In attesa"
+    ),
+    _entry(
+        "NUOTO ALFA",
+        "Neri Costa Paolo",
+        1982,
+        2,
+        "50 Stile Libero",
+        **{"Tempo d'iscrizione": "1h02"},
+    ),
+    *[
+        _entry(
+            "NUOTO BETA",
+            "Gialli Marta",
+            1995,
+            number,
+            race,
+            **{"Tempo d'iscrizione": "59.99"},
+        )
+        for number, race in (
+            (1, "50 Stile Libero"),
+            (3, "100 Dorso"),
+            (5, "200 Misti"),
+            (7, "50 Rana"),
+            (9, "100 Farfalla"),
+            (11, "800 Stile Libero"),
+        )
+    ],
+    _entry(
+        "NUOTO BETA",
+        "Blu Aldo",
+        1960,
+        12,
+        "800 Stile Libero",
+        **{"Tempo d'iscrizione": "12:03.40"},
+    ),
+    *_team(
+        "NUOTO ALFA",
+        16,
+        MEDLEY_RELAY,
+        "CAT. B (120-159)",
+        "2:10.00",
+        [
+            ("riserva", "Solo Ugo"),
+            ("3ª frazione", "Bianchi Luca"),
+            ("1ª frazione", "Rossi Anna"),
+            ("2ª frazione", "De Luca Maria Pia"),
+            ("4ª frazione", "Verdi Gian Marco"),
+        ],
+    ),
+    # the same team name in another category is another team
+    *_team(
+        "NUOTO ALFA",
+        16,
+        MEDLEY_RELAY,
+        "CAT. A (80-119)",
+        "",
+        [(f"{leg}ª frazione", f"Atleta Numero{leg}") for leg in range(1, 5)],
+    ),
+    *_team(
+        "NUOTO BETA",
+        17,
+        FREESTYLE_RELAY,
+        "Under 20",
+        "1:50.30",
+        [(f"{leg}ª frazione", f"Atleta Donna{leg}") for leg in range(1, 5)],
+    ),
+    *_team(
+        "NUOTO BETA",
+        18,
+        FREESTYLE_RELAY,
+        "CAT. A (80-119)",
+        "1:45.00",
+        [(f"{leg}ª frazione", f"Atleta Uomo{leg}") for leg in range(1, 5)],
+    ),
+]
+
+
+@pytest.fixture(name="resoconto_file")
+def fixture_resoconto_file(tmp_path):
+    """A resoconto with invented entries, encoded as the portal does."""
+    file_name = tmp_path / "resoconto_iscrizioni_42_20270101_1000.csv"
+    lines = [*RESOCONTO_PREAMBLE, ";".join(RESOCONTO_HEADER), *RESOCONTO_ENTRIES]
+    file_name.write_bytes("".join(f"{line}\r\n" for line in lines).encode("utf-8-sig"))
+    return file_name
+
+
+def _athlete_row(individual: pd.DataFrame, surname: str) -> dict:
+    """The non-empty cells of the row of an athlete in the individual entries."""
+    rows = individual[individual["Cognome"] == surname]
+    assert len(rows) == 1
+    return {column: value for column, value in rows.iloc[0].items() if value != ""}
+
+
+def test_read_resoconto(resoconto_file, tmp_path):
+    """
+    GIVEN: the entries exported by the UISP portal
+    WHEN: the read_resoconto function is called
+    THEN: it skips the lines before the table and returns one row per entry, as clean text.
+    """
+    df = read_resoconto(resoconto_file)
+    assert list(df.columns) == RESOCONTO_HEADER
+    assert set(RESOCONTO_COLUMNS) <= set(df.columns)
+    assert len(df) == len(RESOCONTO_ENTRIES)
+    assert df.iloc[0].to_dict() == dict(
+        zip(RESOCONTO_HEADER, RESOCONTO_ENTRIES[0].split(";"))
+    )
+    assert "De Luca Maria Pia" in set(df["Atleta"])
+    assert ambiguous_names(df) == [
+        "De Luca Maria Pia",
+        "Neri Costa Paolo",
+        "Verdi Gian Marco",
+    ]
+
+    # the same file saved again by a spreadsheet on Windows
+    windows_file = tmp_path / "windows.csv"
+    windows_file.write_bytes(
+        resoconto_file.read_bytes().decode("utf-8-sig").encode("cp1252")
+    )
+    pd.testing.assert_frame_equal(read_resoconto(windows_file), df)
+
+
+def test_read_invalid_resoconto(tmp_path):
+    """
+    GIVEN: a file that is not a resoconto of the portal
+    WHEN: the read_resoconto function is called
+    THEN: it raises an error which tells what is missing.
+    """
+    other_file = tmp_path / "other.csv"
+    other_file.write_text("Cognome;Nome\nRossi;Anna\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="non è un resoconto"):
+        read_resoconto(other_file)
+
+    header = [column for column in RESOCONTO_HEADER if column != "N° gara"]
+    other_file.write_text(";".join(header) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="N° gara"):
+        read_resoconto(other_file)
+
+
+def test_split_name():
+    """
+    GIVEN: surname and name in the same text
+    WHEN: the split_name function is called
+    THEN: the surname is the first word, two with a particle, or the given one.
+    """
+    assert split_name("Rossi Anna") == ("Rossi", "Anna")
+    assert split_name("Verdi Gian Marco") == ("Verdi", "Gian Marco")
+    assert split_name("De Luca Maria Pia") == ("De Luca", "Maria Pia")
+    assert split_name("Degli Esposti Sara") == ("Degli Esposti", "Sara")
+    assert split_name("La Rosa") == ("La", "Rosa")
+    assert split_name("Neri Costa Paolo", "Neri Costa") == ("Neri Costa", "Paolo")
+    assert split_name("De Luca Maria Pia", "DE") == ("De", "Luca Maria Pia")
+    with pytest.raises(ValueError, match="Costa"):
+        split_name("Neri Costa Paolo", "Costa")
+
+
+def test_convert_resoconto_individual(resoconto_file):
+    """
+    GIVEN: the entries exported by the UISP portal
+    WHEN: the convert_resoconto function is called
+    THEN: the individual entries have one row per athlete, with sex, races and times converted.
+    """
+    df = read_resoconto(resoconto_file)
+    individual, _, _ = convert_resoconto(df, {"Neri Costa Paolo": "Neri Costa"})
+
+    columns = ["CodSocietà", "Cognome", "Nome", "Anno", "Sesso"]
+    for i in range(1, 7):
+        columns += [f"Gara{i}", f"Tempo{i}"]
+    assert list(individual.columns) == [*columns, "Societa", "Regione"]
+    assert (individual[["CodSocietà", "Regione"]] == "").all().all()
+    # sorted by club, surname and name
+    assert individual["Cognome"].tolist() == [
+        "BIANCHI",
+        "DE LUCA",
+        "NERI COSTA",
+        "ROSSI",
+        "SOLO",
+        "VERDI",
+        "BLU",
+        "GIALLI",
+    ]
+
+    assert _athlete_row(individual, "ROSSI") == {
+        "Cognome": "ROSSI",
+        "Nome": "ANNA",
+        "Anno": "1990",
+        "Sesso": "F",
+        "Gara1": "50 SL",
+        "Tempo1": "0 31 20",
+        "Gara2": "100 Dorso",
+        "Tempo2": "1 15 7",
+        "Gara3": "400 SL",
+        "Tempo3": "5 40 0",
+        "Societa": "NUOTO ALFA",
+    }
+    # no time, a time written with commas and a race which is not a swimming style
+    assert _athlete_row(individual, "BIANCHI") == {
+        "Cognome": "BIANCHI",
+        "Nome": "LUCA",
+        "Anno": "1985",
+        "Sesso": "M",
+        "Gara1": "50 SL",
+        "Tempo1": "0 28 50",
+        "Gara2": "100 Dorso",
+        "Tempo2": "0 0 0",
+        "Gara3": "200 M",
+        "Tempo3": "2 35 0",
+        "Gara4": "50 Pinne",
+        "Tempo4": "0 25 0",
+        "Societa": "NUOTO ALFA",
+    }
+    # more races than the five of the portal
+    marta = _athlete_row(individual, "GIALLI")
+    assert marta["Sesso"] == "F"
+    assert [marta[f"Gara{i}"] for i in range(1, 7)] == [
+        "50 SL",
+        "100 Dorso",
+        "200 M",
+        "50 Rana",
+        "100 Delfino",
+        "800 SL",
+    ]
+    assert {marta[f"Tempo{i}"] for i in range(1, 7)} == {"0 59 99"}
+    assert _athlete_row(individual, "BLU")["Tempo1"] == "12 3 40"
+
+    # names of more than two words
+    assert _athlete_row(individual, "DE LUCA")["Nome"] == "MARIA PIA"
+    assert _athlete_row(individual, "VERDI")["Nome"] == "GIAN MARCO"
+    assert _athlete_row(individual, "NERI COSTA")["Nome"] == "PAOLO"
+    assert _athlete_row(individual, "NERI COSTA")["Tempo1"] == "0 0 0"
+    # the only race of the athlete is listed once: the sex is unknown
+    assert "Sesso" not in _athlete_row(individual, "SOLO")
+
+
+def test_convert_resoconto_relays(resoconto_file):
+    """
+    GIVEN: the entries exported by the UISP portal
+    WHEN: the convert_resoconto function is called
+    THEN: the relay entries have one row per team, with the athletes sorted by leg.
+    """
+    _, relays, _ = convert_resoconto(read_resoconto(resoconto_file))
+
+    assert list(relays.columns) == [
+        "Cat",
+        "CodSocietà",
+        "Societa",
+        "Categoria",
+        "Sesso",
+        "Gara",
+        "Tempo",
+        *["Atleta"] * 6,
+    ]
+    assert relays.to_numpy().tolist() == [
+        ["A", "", "NUOTO ALFA", "A", "X", "4x50 Misti", "0 0 0"]
+        + [f"ATLETA NUMERO{leg}" for leg in range(1, 5)]
+        + ["", ""],
+        [
+            "B",
+            "",
+            "NUOTO ALFA",
+            "B",
+            "X",
+            "4x50 Misti",
+            "2 10 0",
+            "ROSSI ANNA",
+            "DE LUCA MARIA PIA",
+            "BIANCHI LUCA",
+            "VERDI GIAN MARCO",
+            "SOLO UGO",
+            "",
+        ],
+        ["A", "", "NUOTO BETA", "A", "M", "4x50 Stile", "1 45 0"]
+        + [f"ATLETA UOMO{leg}" for leg in range(1, 5)]
+        + ["", ""],
+        ["Under 20", "", "NUOTO BETA", "Under 20", "F", "4x50 Stile", "1 50 30"]
+        + [f"ATLETA DONNA{leg}" for leg in range(1, 5)]
+        + ["", ""],
+    ]
+
+
+def test_convert_resoconto_warnings(resoconto_file):
+    """
+    GIVEN: the entries exported by the UISP portal
+    WHEN: the convert_resoconto function is called
+    THEN: it reports what could not be converted and what has to be checked.
+    """
+    df = read_resoconto(resoconto_file)
+    _, _, warnings = convert_resoconto(df)
+    assert len(warnings) == 6
+    text = "\n".join(warnings)
+    assert "1 iscrizioni non risultano confermate" in text
+    assert "separati in automatico, controllare: De Luca Maria Pia, " in text
+    assert "dedurre il sesso di 1 atleti, la colonna Sesso è vuota: Solo Ugo." in text
+    assert "1 atleti hanno più di 5 gare" in text and "GIALLI MARTA" in text
+    assert "Gare non riconosciute, lasciate come nel resoconto: 50 Pinne." in text
+    assert "Tempi non riconosciuti, sostituiti con '0 0 0': 1h02." in text
+
+    # nothing is guessed if the surnames are given
+    surnames = {name: split_name(name)[0] for name in ambiguous_names(df)}
+    _, _, warnings = convert_resoconto(df, surnames)
+    assert len(warnings) == 5
+    assert "separati in automatico" not in "\n".join(warnings)
+
+    # a clean resoconto has nothing to report
+    clean = df[df["Atleta"].isin(["Rossi Anna", "Bianchi Luca"])]
+    clean = clean[clean["N° gara"].astype(int) < 13]
+    individual, relays, warnings = convert_resoconto(clean)
+    assert warnings == []
+    assert len(individual) == 2
+    assert relays.empty
+
+
+def test_save_dbmeeting(resoconto_file, tmp_path):
+    """
+    GIVEN: the entries converted from a resoconto
+    WHEN: the save_dbmeeting function is called
+    THEN: it writes the two files as the portal did, named after the event.
+    """
+    assert output_prefix(resoconto_file) == "42"
+    assert output_prefix("iscrizioni master.csv") == "iscrizioni master"
+
+    individual, relays, _ = convert_resoconto(read_resoconto(resoconto_file))
+    saved = save_dbmeeting(individual, relays, "42", tmp_path)
+    individual_file = tmp_path / "42-riepilogo-dbmeeting.csv"
+    relay_file = tmp_path / "42-riepilogo-staffette.csv"
+    assert saved == {individual_file.as_posix(): 8, relay_file.as_posix(): 4}
+
+    content = individual_file.read_bytes()
+    assert content.startswith(
+        "CodSocietà;Cognome;Nome;Anno;Sesso;Gara1;Tempo1;".encode()
+    )
+    assert content.count(b"\r\n") == content.count(b"\n") == 9
+    assert ";BIANCHI;LUCA;1985;M;50 SL;0 28 50;100 Dorso;0 0 0;200 M;2 35 0;" in (
+        content.decode("utf-8")
+    )
+    written = pd.read_csv(individual_file, sep=";", dtype=str, keep_default_na=False)
+    pd.testing.assert_frame_equal(written, individual, check_dtype=False)
+
+    content = relay_file.read_bytes()
+    header = "Cat;CodSocietà;Societa;Categoria;Sesso;Gara;Tempo" + ";Atleta" * 6
+    assert content.startswith(b"\xef\xbb\xbf" + header.encode() + b"\r\n")
+    assert content.count(b"\r\n") == content.count(b"\n") == 5
+    assert content.endswith(b";ATLETA DONNA4;;\r\n")
+
+    # an empty table is not written
+    saved = save_dbmeeting(individual, relays.iloc[:0], "empty", tmp_path)
+    assert list(saved) == [(tmp_path / "empty-riepilogo-dbmeeting.csv").as_posix()]
+    assert not (tmp_path / "empty-riepilogo-staffette.csv").exists()

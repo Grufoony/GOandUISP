@@ -18,7 +18,16 @@ from goanduisp.core import (
     int_to_time,
 )
 from goanduisp.gasx import is_gasx, read_results, read_sessions
-from goanduisp.io import import_df, save_top_rankings, RESULT_FILETYPES
+from goanduisp.io import import_df, save_top_rankings, CSV_FILETYPES, RESULT_FILETYPES
+from goanduisp.portal import (
+    INDIVIDUAL_FILE,
+    ambiguous_names,
+    convert_resoconto,
+    output_prefix,
+    read_resoconto,
+    save_dbmeeting,
+    split_name,
+)
 
 __version__ = "2026.12.6"
 __author__ = "Gregorio Berselli"
@@ -290,6 +299,114 @@ def combinata():
     )
 
 
+def ask_surnames(names: list):
+    """
+    Ask where the surname ends for the athletes whose name has more than two words: the resoconto
+    of the portal has surname and name in the same cell.
+    Returns the surname of each athlete, None if the window is closed.
+    """
+    dialog = tk.Toplevel()
+    dialog.title("Cognome e nome")
+    tk.Label(
+        dialog,
+        text="Il resoconto non separa il cognome dal nome.\n"
+        "Scegli il cognome di questi atleti:",
+        font=("Arial", 12),
+    ).pack(padx=20, pady=(20, 10))
+
+    # the list scrolls when the athletes do not fit in the window
+    container = tk.Frame(dialog)
+    container.pack(padx=20, fill="both", expand=True)
+    canvas = tk.Canvas(container, highlightthickness=0)
+    scrollbar = tk.Scrollbar(container, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=scrollbar.set)
+    rows = tk.Frame(canvas)
+    canvas.create_window((0, 0), window=rows, anchor="nw")
+
+    choices = {}
+    for i, athlete in enumerate(names):
+        words = athlete.split()
+        choices[athlete] = tk.StringVar(dialog, value=split_name(athlete)[0])
+        tk.Label(rows, text=athlete, font=("Arial", 12), anchor="w").grid(
+            row=i, column=0, sticky="w", padx=(0, 20)
+        )
+        for size in range(1, len(words)):
+            surname = " ".join(words[:size])
+            tk.Radiobutton(
+                rows,
+                text=surname,
+                value=surname,
+                variable=choices[athlete],
+                font=("Arial", 12),
+            ).grid(row=i, column=size, sticky="w")
+
+    rows.update_idletasks()
+    max_height = 400
+    canvas.configure(
+        width=rows.winfo_reqwidth(),
+        height=min(rows.winfo_reqheight(), max_height),
+        scrollregion=(0, 0, rows.winfo_reqwidth(), rows.winfo_reqheight()),
+    )
+    canvas.pack(side="left", fill="both", expand=True)
+    if rows.winfo_reqheight() > max_height:
+        scrollbar.pack(side="right", fill="y")
+
+    surnames = {}
+
+    def confirm():
+        surnames.update({athlete: choice.get() for athlete, choice in choices.items()})
+        dialog.destroy()
+
+    tk.Button(dialog, text="OK", command=confirm, font=("Arial", 12), width=10).pack(
+        pady=20
+    )
+    dialog.grab_set()
+    dialog.wait_window()
+    return surnames or None
+
+
+def converti_resoconto():
+    file_path = filedialog.askopenfilename(
+        title="Seleziona il resoconto delle iscrizioni scaricato dal portale",
+        filetypes=CSV_FILETYPES + [("Tutti i file", "*.*")],
+    )
+    if not file_path:
+        return
+    try:
+        df = read_resoconto(file_path)
+        names = ambiguous_names(df)
+    except Exception as e:
+        messagebox.showerror("Errore", f"Errore durante la lettura del file: {e}")
+        return
+
+    surnames = {}
+    if names:
+        surnames = ask_surnames(names)
+        if surnames is None:
+            return
+
+    try:
+        individual, relays, warnings = convert_resoconto(df, surnames=surnames)
+        saved = save_dbmeeting(individual, relays, output_prefix(file_path))
+    except Exception as e:
+        messagebox.showerror(
+            "Errore", f"Errore durante la conversione delle iscrizioni: {e}"
+        )
+        return
+
+    if not saved:
+        messagebox.showwarning("Attenzione", "Il resoconto non contiene iscrizioni.")
+        return
+    if warnings:
+        messagebox.showwarning("Attenzione", "\n\n".join(warnings))
+    files = "\n".join(
+        f"'{file_name}' "
+        f"({rows} {'atleti' if file_name.endswith(INDIVIDUAL_FILE) else 'staffette'})"
+        for file_name, rows in saved.items()
+    )
+    messagebox.showinfo("Successo", f"Iscrizioni salvate in:\n{files}")
+
+
 if __name__ == "__main__":
     root = tk.Tk()
     root.title(f"Go And UISP - App - v{__version__}@BETA")
@@ -374,5 +491,23 @@ if __name__ == "__main__":
         height=2,
     )
     btn_combinata.grid(row=7, column=0, columnspan=2, padx=20, pady=20)
+
+    # Horizontal line with text
+    label_portale = tk.Label(frame, text="Portale UISP", font=("Arial", 12))
+    label_portale.grid(row=8, column=0, sticky="w", padx=20)
+
+    separator = tk.Frame(frame, height=2, width=250, bg="black")
+    separator.grid(row=8, column=1, pady=10)
+
+    # Converter of the entries exported by the portal
+    btn_resoconto = tk.Button(
+        frame,
+        text="Converti Resoconto Iscrizioni",
+        command=converti_resoconto,
+        font=("Arial", 12),
+        width=25,
+        height=2,
+    )
+    btn_resoconto.grid(row=9, column=0, columnspan=2, padx=20, pady=20)
 
     root.mainloop()

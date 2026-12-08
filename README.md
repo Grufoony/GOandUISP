@@ -49,7 +49,9 @@ from goanduisp.gasx import read_sessions, read_results
 
 df = import_df("manifestazione.GasX")  # tutti i risultati
 tappe = read_sessions("manifestazione.GasX")  # elenco delle sessioni
-df = read_results("manifestazione.GasX", sessions=tappe["EventSessionId"].iloc[0])  # una sola sessione
+df = read_results(
+    "manifestazione.GasX", sessions=tappe["EventSessionId"].iloc[0]
+)  # una sola sessione
 ```
 
 ### File CSV o Excel
@@ -72,3 +74,34 @@ Nei file, la colonna `Dettaglio` riporta le gare conteggiate con i relativi punt
 ## Generare automaticamente le categorie delle staffette
 In questo caso serviranno i due file forniti dal portale nazionale UISP, *<nome\>-dbmeeting.csv* e *<nome\>-staffette-dbmeeting.csv*.
 Se presenti nella cartella il programma produrrà in output il file *<nome\>-staffette.csv*.
+
+***
+
+## Convertire il resoconto delle iscrizioni del portale
+Il portale UISP esporta le iscrizioni in un unico file, *resoconto_iscrizioni_<numero\>_<data\>.csv*, con una riga per ogni iscrizione. Il pulsante _Converti Resoconto Iscrizioni_ dell'applicazione ne ricava i due file importabili su GoAndSwim, salvati nella cartella corrente:
+
+- *<numero\>-riepilogo-dbmeeting.csv*: le iscrizioni individuali, una riga per atleta;
+- *<numero\>-riepilogo-staffette.csv*: le staffette, una riga per squadra, con gli atleti in ordine di frazione seguiti dalle riserve.
+
+Il resoconto non contiene tutte le informazioni dei vecchi file, per cui:
+
+- **Sesso**: viene dedotto dal numero di gara. Il portale elenca ogni gara due volte, prima la femminile e poi la maschile: tra i due numeri della stessa gara il minore è assegnato alle femmine e il maggiore ai maschi. Chi è iscritto solo a gare che compaiono con un unico numero resta senza sesso e viene segnalato. Le "Mistaffette" sono indicate come miste (`X`).
+- **Cognome e nome**: nel resoconto sono nella stessa cella. Per gli atleti con più di due parole (es. _Degli Esposti Martina_, _Rossi Maria Vittoria_) l'applicazione chiede quale sia il cognome, proponendo una scelta.
+- **Codice della società e regione**: non sono presenti nel resoconto, le colonne `CodSocietà` e `Regione` restano vuote.
+
+I tempi sono convertiti nel formato `minuti secondi centesimi` (`2:08.00` diventa `2 8 0`, un tempo mancante `0 0 0`) e le gare nelle sigle di GoAndSwim (`200 Stile Libero` diventa `200 SL`, `4x50 Mistaffetta Mista` diventa `4x50 Misti`). Se un atleta ha più di cinque gare vengono aggiunte le colonne `Gara6`, `Tempo6` e così via. Al termine l'applicazione elenca ciò che non è riuscita a convertire (gare o tempi non riconosciuti, iscrizioni non confermate) e che va controllato a mano.
+
+La stessa conversione è disponibile in Python con le funzioni del modulo `goanduisp.portal`:
+
+```python
+from goanduisp.portal import (
+    convert_resoconto,
+    output_prefix,
+    read_resoconto,
+    save_dbmeeting,
+)
+
+file_name = "resoconto_iscrizioni_86_20261208_0210.csv"
+individuali, staffette, avvisi = convert_resoconto(read_resoconto(file_name))
+save_dbmeeting(individuali, staffette, output_prefix(file_name))
+```
