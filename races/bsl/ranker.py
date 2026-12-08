@@ -5,7 +5,7 @@ Ultimo aggiornamento: 21/04/2024
  - Aggiunta la stampa dei nomi delle squadre nel file di output "classifica.csv"
 """
 
-from goanduisp.core import reformat, rank_teams
+from goanduisp.core import rank_teams, reformat
 from goanduisp.io import get_file_name, import_df, info
 
 __version__ = "21/04/2024"

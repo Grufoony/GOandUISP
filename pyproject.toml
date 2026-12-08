@@ -37,5 +37,13 @@ build-backend = "uv_build"
 module-name = "goanduisp"
 module-root = ""
 
+[tool.ruff]
+# the tests import their helpers (gasx_writer) from the test folder
+src = [".", "test"]
+
+[tool.ruff.lint.per-file-ignores]
+# every action of the app shows any error in a message box, instead of closing the window
+"app/app.py" = ["BLE001"]
+
 [tool.pytest.ini_options]
 testpaths = ["test"]

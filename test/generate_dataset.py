@@ -8,12 +8,14 @@ file (GasX) containing the same results.
 import argparse
 import random
 import uuid
+from pathlib import Path
+
 import pandas as pd
 from faker import Faker
 from tqdm import trange
-from pathlib import Path
-from goanduisp.core import STYLES, get_category
+
 from gasx_writer import write_gasx
+from goanduisp.core import STYLES, get_category
 
 POSSIBLE_STYLES = list(STYLES.keys())
 POSSIBLE_DISTANCES = [50, 100, 200]

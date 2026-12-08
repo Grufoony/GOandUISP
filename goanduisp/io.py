@@ -12,8 +12,10 @@ Methods
 """
 
 import sys
+
 import pandas as pd
-from .core import get_counts, TOP_ALL_IN, TOP_350
+
+from .core import TOP_350, TOP_ALL_IN, get_counts
 from .gasx import is_gasx, read_results
 from .version import __version_core__, __version_io__
 

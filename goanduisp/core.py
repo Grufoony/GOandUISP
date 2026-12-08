@@ -21,12 +21,15 @@ fill_categories(df: pd.core.frame.DataFrame, data: pd.core.frame.DataFrame)
     categories.
 """
 
-from datetime import datetime
 import logging
 import random
+from datetime import datetime
+
 import pandas as pd
 
 # races dictionary: GoAndSwim -> dbMeeting
+LOGGER = logging.getLogger(__name__)
+
 STYLES = {"F": "Delfino", "D": "Dorso", "R": "Rana", "S": "SL", "M": "M"}
 CATEGORY_PRIORITIES = {
     "G": 0,
@@ -269,7 +272,7 @@ def groupdata(
     df: pd.core.frame.DataFrame,
     by_points: bool = False,
     use_jolly: bool = False,
-    filterRace: str = None,
+    filterRace: str | None = None,
 ) -> pd.core.frame.DataFrame:
     """
     This function takes a dataframe as input and returns a new dataframe with the correct
@@ -423,7 +426,7 @@ def merge_relay_clubs(df: pd.core.frame.DataFrame) -> pd.core.frame.DataFrame:
 def rank_teams(
     df: pd.core.frame.DataFrame,
     use_jolly: bool = False,
-    nbest: int = None,
+    nbest: int | None = None,
 ) -> pd.core.frame.DataFrame:
     """
     This function takes a reformatted GAS result dataframe as input and returns the teams ranking.
@@ -729,7 +732,7 @@ def fill_categories(
         if len(categories) != 0:
             category = max(categories, key=lambda x: CATEGORY_PRIORITIES[x])
         else:
-            logging.warning(f"Non è stato possibile assegnare una categoria a {row}")
+            LOGGER.warning(f"Non è stato possibile assegnare una categoria a {row}")
 
         df.at[row.Index, "CategoriaVera"] = category
 
@@ -742,7 +745,7 @@ def fill_categories(
         print("\nIn particolare, gli atleti sono:")
         for athlete in counted:
             print(athlete)
-        print("")
+        print()
 
     df.columns = RELAY_SUBSCIPTION_COLUMNS
 
@@ -1115,7 +1118,7 @@ def assing_random_series_and_lanes(
         for j, index in enumerate(df.index):
             sub_df.at[index, "Serie"] = n_serie
             sub_df.at[index, "Lane"] = n_lower_lane + j % 4
-            if j % 4 == 3 and not j == len(df) - 1:
+            if j % 4 == 3 and j != len(df) - 1:
                 n_serie += 1
         n_serie += 1
 

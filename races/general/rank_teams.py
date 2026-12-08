@@ -2,7 +2,7 @@
 Script per produrre la classifica squadre per una manifestazione.
 """
 
-from goanduisp.core import shrink, rank_teams, merge_relay_clubs
+from goanduisp.core import merge_relay_clubs, rank_teams, shrink
 from goanduisp.io import get_file_name, import_df, print_info
 
 __version__ = "2026.12.6"

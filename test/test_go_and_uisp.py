@@ -8,8 +8,8 @@ from datetime import datetime
 
 import pandas as pd
 import pytest
-from gasx_writer import write_gasx
 
+from gasx_writer import write_gasx
 from goanduisp.core import (
     TOP_350,
     TOP_ALL_IN,

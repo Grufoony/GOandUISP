@@ -1,24 +1,24 @@
-import tkinter as tk
-from tkinter import messagebox, filedialog
 import pathlib
+import tkinter as tk
+from tkinter import filedialog, messagebox
 
 import pandas as pd
 
 from goanduisp.core import (
-    shrink,
-    rank_teams,
-    merge_relay_clubs,
-    top_rankings,
-    multiple_jolly,
-    groupdata,
-    fill_categories,
     assign_points_by_time,
+    fill_categories,
     get_counts,
-    time_to_int,
+    groupdata,
     int_to_time,
+    merge_relay_clubs,
+    multiple_jolly,
+    rank_teams,
+    shrink,
+    time_to_int,
+    top_rankings,
 )
 from goanduisp.gasx import is_gasx, read_results, read_sessions
-from goanduisp.io import import_df, save_top_rankings, CSV_FILETYPES, RESULT_FILETYPES
+from goanduisp.io import CSV_FILETYPES, RESULT_FILETYPES, import_df, save_top_rankings
 from goanduisp.portal import (
     INDIVIDUAL_FILE,
     ambiguous_names,

@@ -11,12 +11,13 @@ Ultimo aggiornamento: 23/11/2024
 """
 
 import pathlib
+
 from goanduisp.core import (
-    shrink,
+    STYLES,
     build_random_teams,
     generate_random_subscriptions_from_teams,
     generate_relay_subscriptions_from_teams,
-    STYLES,
+    shrink,
 )
 from goanduisp.io import get_file_name, import_df, print_info
 

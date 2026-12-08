@@ -3,7 +3,8 @@ Questo programma è stato creato per l'assegnazione dei punti nel circuito "Sono
 """
 
 from tkinter import filedialog
-from goanduisp.core import reformat, assign_points_by_time
+
+from goanduisp.core import assign_points_by_time, reformat
 from goanduisp.io import get_file_name, import_df, info
 
 __version__ = "2024.11.15"

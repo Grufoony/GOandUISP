@@ -3,7 +3,7 @@ Questo programma riempie automaticamente la categoria nei file staffette se pres
 """
 
 from goanduisp.core import fill_categories
-from goanduisp.io import print_info, get_file_name, import_df
+from goanduisp.io import get_file_name, import_df, print_info
 
 __version__ = "2024.12.8"
 __author__ = "Gregorio Berselli"
