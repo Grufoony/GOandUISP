@@ -7,4 +7,10 @@ test.xlsx
 *.csv
 *.txt
 build/*
+dist/
+.venv/
+*.spec
 PKG-INFO
+# GoAndSwim files contain personal data of the athletes
+*.GasX
+*.gasx

@@ -15,21 +15,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v5
 
+      # PyInstaller needs the official CPython: the Python builds downloaded by uv
+      # do not let it bundle Tcl/Tk, and the executable would not start
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          pip install .
-          pip install pyinstaller
+        run: uv sync --locked --python 3.12 --python-preference only-system --no-dev --group build
 
       - name: Build executable
         run: |
-          pyinstaller --noconsole --onefile --name goanduisp .\app\app.py
+          uv run --no-sync pyinstaller --noconsole --onefile --name goanduisp .\app\app.py
 
       - name: Archive artifacts
         run: |
