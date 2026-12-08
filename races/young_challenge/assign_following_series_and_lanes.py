@@ -4,6 +4,7 @@ This module contains the pipeline useful to convert files from a YOUNG CHALLENGE
 
 import numpy as np
 import pandas as pd
+
 from goanduisp.core import assing_random_series_and_lanes
 from goanduisp.io import get_csv_file_name
 from goanduisp.version import __version_core__, __version_io__

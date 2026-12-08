@@ -21,12 +21,15 @@ fill_categories(df: pd.core.frame.DataFrame, data: pd.core.frame.DataFrame)
     categories.
 """
 
-from datetime import datetime
 import logging
 import random
+from datetime import datetime
+
 import pandas as pd
 
 # races dictionary: GoAndSwim -> dbMeeting
+LOGGER = logging.getLogger(__name__)
+
 STYLES = {"F": "Delfino", "D": "Dorso", "R": "Rana", "S": "SL", "M": "M"}
 CATEGORY_PRIORITIES = {
     "G": 0,
@@ -72,6 +75,29 @@ CATEGORIES = {
         17: "A",
     },
 }
+
+# RaceStatus of a result with a valid time: "T" (time) or "J" (time of a jolly race)
+VALID_STATUSES = ("T", "J")
+# flag of a jolly race (points count double), set in RaceStatus or in CalculationFlag
+JOLLY = "J"
+# Young Challenge individual rankings
+TOP_ALL_IN = "TOP ALL IN"
+TOP_350 = "TOP 350"
+TOP_350_LENGTHS = (50, 100, 200)
+TOP_COLUMNS = [
+    "Classifica",
+    "Categoria",
+    "Sesso",
+    "Posizione",
+    "Cognome",
+    "Nome",
+    "Anno",
+    "Societa",
+    "PuntiTotali",
+    "Jolly",
+    "TempoSL",
+    "Dettaglio",
+]
 
 GROUPBY_RESUME_COLUMNS = [
     "Cognome",
@@ -127,6 +153,57 @@ def get_category(sex: str, year: int) -> str:
         return "nan"
 
 
+def _flag(df: pd.core.frame.DataFrame, column: str) -> pd.Series:
+    """Return a flag column as upper case text without spaces, empty where it is not set."""
+    if column not in df.columns:
+        return pd.Series("", index=df.index)
+    return df[column].fillna("").astype(str).str.strip().str.upper()
+
+
+def is_jolly(df: pd.core.frame.DataFrame) -> pd.Series:
+    """
+    This function tells which results are jolly races, i.e. races whose points count double.
+    A jolly race is marked in GoAndSwim with a J, read both from the RaceStatus column (where
+    the T of a valid time is stored) and from the CalculationFlag column (where the A of an
+    absent athlete is stored).
+
+    Parameters
+    ----------
+    df : pandas.core.frame.DataFrame
+        The GAS dataframe containing results.
+
+    Returns
+    -------
+    pandas.Series
+        A boolean series, True for the rows of jolly races.
+    """
+    return (_flag(df, "RaceStatus") == JOLLY) | (_flag(df, "CalculationFlag") == JOLLY)
+
+
+def is_valid(df: pd.core.frame.DataFrame) -> pd.Series:
+    """
+    This function tells which results have a valid time: the ones with RaceStatus equal to T,
+    or to J for a jolly race. Disqualified, not started and absent athletes have no valid time.
+
+    Parameters
+    ----------
+    df : pandas.core.frame.DataFrame
+        The GAS dataframe containing results.
+
+    Returns
+    -------
+    pandas.Series
+        A boolean series, True for the rows with a valid time.
+    """
+    status = _flag(df, "RaceStatus")
+    valid = status.isin(VALID_STATUSES)
+    if "RaceTime" in df.columns:
+        # a jolly marked in CalculationFlag is valid also if its time has no status
+        has_time = df["RaceTime"].fillna("").astype(str).str.strip() != ""
+        valid |= is_jolly(df) & has_time & (status == "")
+    return valid
+
+
 def shrink(df: pd.core.frame.DataFrame, keep_valid_times: bool = True):
     """
     This function takes a dataframe as input and returns a new dataframe with the correct
@@ -137,7 +214,7 @@ def shrink(df: pd.core.frame.DataFrame, keep_valid_times: bool = True):
     df : pandas.core.frame.DataFrame
         The dataframe to be converted.
     keep_valid_times : bool, optional
-        If True, the function keeps only the rows with RaceStatus equal to T,
+        If True, the function keeps only the rows with a valid time (see is_valid),
         by default True
 
     Returns
@@ -146,21 +223,10 @@ def shrink(df: pd.core.frame.DataFrame, keep_valid_times: bool = True):
         The converted dataframe.
     """
     if keep_valid_times:
-        # keep only rows with RaceStatus equal to T
-        df = df[df["RaceStatus"].str.strip() == "T"]
+        # keep only rows with a valid time
+        df = df[is_valid(df)].copy()
 
     df["Point"] = pd.to_numeric(df["Point"], errors="coerce").fillna(0).astype(int)
-    df["Point2"] = (
-        pd.to_numeric(
-            df["Point2"].astype(str).str.replace(",", ".", regex=False), errors="coerce"
-        )
-        .fillna(0)
-        .astype(int)
-    )
-    # mask = df["Sex"].notna() & df["BirthYear"].notna()
-    # df.loc[mask, "CategoryId"] = df.loc[mask].apply(
-    #     lambda x: get_category(x["Sex"], int(x["BirthYear"])), axis=1
-    # )
 
     return df
 
@@ -182,9 +248,7 @@ def get_counts(df: pd.core.frame.DataFrame) -> pd.core.frame.DataFrame:
         The dataframe with the counts.
     """
     # now print how many athletes are in each team and the total (partecipating medals)
-    counter_df = df.drop(
-        df.loc[df["CalculationFlag"].str.strip() == "A"].index, inplace=False
-    )
+    counter_df = df.drop(df.loc[df["CalculationFlag"].str.strip() == "A"].index)
     counter_df = counter_df.groupby(["Fullname", "BirthYear", "Sex", "ClubName"])[
         ["RaceTime"]
     ].agg(list)
@@ -208,7 +272,7 @@ def groupdata(
     df: pd.core.frame.DataFrame,
     by_points: bool = False,
     use_jolly: bool = False,
-    filterRace: str = None,
+    filterRace: str | None = None,
 ) -> pd.core.frame.DataFrame:
     """
     This function takes a dataframe as input and returns a new dataframe with the correct
@@ -222,7 +286,7 @@ def groupdata(
         If True, the function returns a dataframe with the total points for each athlete,
         by default False
     use_jolly : bool, optional
-        If True, the function uses the jolly points, by default False
+        If True, the points of the jolly races (see is_jolly) count double, by default False
 
     Returns
     -------
@@ -241,8 +305,9 @@ def groupdata(
         - "GareDisputate" (containing the number of played races)
         - "PuntiTotali" (if by_points is True)
     """
-    # keep only rows with boolean set to T (valid times) and strip spaces in style column
+    # keep only rows with a valid time
     df = shrink(df)
+    df["Jolly"] = is_jolly(df)
     # keeping only interesting data
     df = df[
         [
@@ -256,7 +321,7 @@ def groupdata(
             "RaceTime",
             "ClubName",
             "Point",
-            "Point2",
+            "Jolly",
         ]
     ]
     # replacing style names
@@ -264,7 +329,7 @@ def groupdata(
     df["Race"] = df["Length"].astype(str) + " " + df["StyleId"]
     # groupby races and times, i.e. get unique athletes
     df = df.groupby(["Name", "Surname", "BirthYear", "Sex", "CategoryId", "ClubName"])[
-        ["Race", "RaceTime", "Point", "Point2"]
+        ["Race", "RaceTime", "Point", "Jolly"]
     ].agg(list)
 
     # creates empty output database with columns' names
@@ -300,9 +365,9 @@ def groupdata(
         out_df["PuntiTotali"] = 0
         for athlete_index, row in enumerate(df.itertuples()):
             i = 0
-            for points, double in zip(row.Point, row.Point2):
+            for points, jolly in zip(row.Point, row.Jolly):
                 i += int(points)
-                if use_jolly and int(double) == 2:
+                if use_jolly and jolly:
                     i += int(points)
             out_df.loc[athlete_index, "PuntiTotali"] = i
 
@@ -328,10 +393,40 @@ def groupdata(
     return out_df
 
 
+def merge_relay_clubs(df: pd.core.frame.DataFrame) -> pd.core.frame.DataFrame:
+    """
+    GoAndSwim stores each relay team as a club of its own, named as the club of its athletes
+    followed by the letter of the team (e.g. "ROSSI NUOTO A" and "ROSSI NUOTO B" for the relay
+    teams of "ROSSI NUOTO"). This function assigns the relay results to the club of the athletes
+    by removing that letter from the club name of the relay rows, so that the points of the
+    relays are summed to the ones of the individual races.
+    Rows of individual results are left untouched.
+
+    Parameters
+    ----------
+    df : pandas.core.frame.DataFrame
+        The GAS dataframe containing results.
+
+    Returns
+    -------
+    pandas.core.frame.DataFrame
+        A copy of the dataframe with the relay results assigned to the club of the athletes.
+    """
+    if "RelayTeamId" not in df.columns:
+        # no relay information: nothing to merge
+        return df
+    df = df.copy()
+    is_relay = df["RelayTeamId"].notna()
+    df.loc[is_relay, "ClubName"] = df.loc[is_relay, "ClubName"].str.replace(
+        r"\s+[A-Z]\s*$", "", regex=True
+    )
+    return df
+
+
 def rank_teams(
     df: pd.core.frame.DataFrame,
-    point_formula=None,
-    nbest: int = None,
+    use_jolly: bool = False,
+    nbest: int | None = None,
 ) -> pd.core.frame.DataFrame:
     """
     This function takes a reformatted GAS result dataframe as input and returns the teams ranking.
@@ -340,10 +435,8 @@ def rank_teams(
     ----------
     df : pandas.core.frame.DataFrame
         The dataframe containing results.
-    point_formula : function
-        A function that takes Point and Point2 columns as input and computes the point value.
     use_jolly : bool, optional
-        Whether to apply the jolly multiplier.
+        If True, the points of the jolly races (see is_jolly) count double, by default False
     nbest : int, optional
         If given, only the first nbest athletes will be counted for each Race, i.e.
         Distance-Style-Sex-Category combination.
@@ -353,18 +446,19 @@ def rank_teams(
     pandas.core.frame.DataFrame
         The teams ranking dataframe.
     """
-    # Keeping only relevant columns
-    df = df[["Description", "RaceTime", "ClubName", "Point", "Point2"]]
+    points = pd.to_numeric(df["Point"], errors="coerce").fillna(0).astype(int)
+    if use_jolly:
+        points = points.where(~is_jolly(df), points * 2)
 
-    if point_formula is not None:
-        # Apply point calculation formula
-        df.loc[:, "Point"] = df.apply(
-            lambda row: point_formula(row["Point"], row["Point2"]), axis=1
-        )
-
-    # Convert RaceTime to integer and sort
-    df.loc[:, "RaceTime"] = df["RaceTime"].apply(time_to_int)
-    df = df.sort_values(by="RaceTime")
+    # Keeping only relevant columns, with RaceTime converted to integer
+    df = pd.DataFrame(
+        {
+            "Description": df["Description"],
+            "RaceTime": df["RaceTime"].apply(time_to_int),
+            "ClubName": df["ClubName"],
+            "Point": points,
+        }
+    ).sort_values(by="RaceTime")
 
     # Keep only top 'nbest' athletes per race and club
     if nbest is not None:
@@ -374,6 +468,196 @@ def rank_teams(
     df = df.groupby("ClubName")["Point"].sum().sort_values(ascending=False)
 
     return df
+
+
+def _individual_results(df: pd.core.frame.DataFrame) -> pd.core.frame.DataFrame:
+    """
+    Return a copy of the individual results with two more columns: "_tappa", the session of
+    the result, and "_athlete", the athlete of the result.
+    """
+    if "RelayTeamId" in df.columns:
+        df = df[df["RelayTeamId"].isna()]
+    df = df.copy()
+    tappa_column = next(
+        (
+            column
+            for column in ("EventSessionId", "SessionName")
+            if column in df.columns
+        ),
+        None,
+    )
+    df["_tappa"] = "" if tappa_column is None else df[tappa_column].fillna("")
+    if "AthleteId" in df.columns:
+        df["_athlete"] = df["AthleteId"]
+    else:
+        df["_athlete"] = (
+            df[["Surname", "Name", "BirthYear", "Sex", "ClubName"]]
+            .astype(str)
+            .agg("|".join, axis=1)
+        )
+    return df[df["_athlete"].notna()].reset_index(drop=True)
+
+
+def _top_row(athlete: dict, ranking: str, races: pd.core.frame.DataFrame) -> dict:
+    """Build the row of an athlete in a TOP ranking, given the races that are counted."""
+    jolly = races.loc[races["_jolly"], "_race"]
+    return {
+        **athlete,
+        "Classifica": ranking,
+        "PuntiTotali": int(races["_score"].sum()),
+        "Jolly": jolly.iloc[0] if not jolly.empty else "",
+        "Dettaglio": " | ".join(
+            f"{race} {points}" + (" x2" if is_jolly_race else "")
+            for race, points, is_jolly_race in zip(
+                races["_race"], races["_points"], races["_jolly"]
+            )
+        ),
+    }
+
+
+def top_rankings(
+    df: pd.core.frame.DataFrame, use_jolly: bool = True
+) -> pd.core.frame.DataFrame:
+    """
+    This function computes the individual rankings of the YOUNG CHALLENGE circuit, TOP ALL IN
+    and TOP 350, for each category and sex. If the dataframe contains more than one session
+    (tappa), each of them is ranked on its own.
+
+    - TOP ALL IN: athletes with a valid time in all the individual races of the tappa.
+      The points of all the races are summed.
+    - TOP 350: athletes with a valid time in at least a 50, a 100 and a 200, whatever happens in
+      their other races. The points of the best 50, the best 100 and the best 200 are summed.
+    - The points of the jolly race of an athlete (see is_jolly) count double. If an athlete has
+      more than one jolly in a tappa, only the first one is considered (see multiple_jolly).
+    - Athletes with the same points are sorted by the time of the first freestyle (SL) race
+      they swam, the faster first.
+
+    Parameters
+    ----------
+    df : pandas.core.frame.DataFrame
+        The GAS dataframe containing results (all of them, not only the valid ones).
+    use_jolly : bool, optional
+        If True, the points of the jolly races count double, by default True
+
+    Returns
+    -------
+    pandas.core.frame.DataFrame
+        One row for each athlete in each ranking, with the columns "Tappa" (only if the
+        dataframe has the SessionName column), "Classifica" (the name of the ranking),
+        "Categoria", "Sesso", "Posizione", "Cognome", "Nome", "Anno", "Societa", "PuntiTotali",
+        "Jolly" (the race counted double), "TempoSL" and "Dettaglio" (the races counted in the
+        ranking with their points).
+    """
+    has_sessions = "SessionName" in df.columns
+    columns = (["Tappa"] if has_sessions else []) + TOP_COLUMNS
+    res = _individual_results(df)
+    res["_valid"] = is_valid(res)
+    res["_jolly"] = is_jolly(res) & use_jolly
+    # only one jolly for each athlete in each tappa: the first in program order
+    res["_jolly"] &= (
+        res.groupby(["_tappa", "_athlete"])["_jolly"].cumsum().astype(int) == 1
+    )
+    res["_points"] = (
+        pd.to_numeric(res["Point"], errors="coerce")
+        .fillna(0)
+        .astype(int)
+        .where(res["_valid"], 0)
+    )
+    res["_score"] = res["_points"] * (1 + res["_jolly"].astype(int))
+    res["_length"] = pd.to_numeric(res["Length"], errors="coerce")
+    res["_style"] = res["StyleId"].astype(str).str.strip()
+    res["_race"] = res["Length"].astype(str) + " " + res["_style"].replace(STYLES)
+    # the individual races of each tappa
+    program = res.groupby("_tappa")["_race"].agg(set)
+
+    rows = []
+    groups = res.groupby(["_tappa", "_athlete"], sort=False)
+    for order, ((tappa, _), entries) in enumerate(groups):
+        valid = entries[entries["_valid"]]
+        if valid.empty:
+            continue
+        first = entries.iloc[0]
+        freestyle = valid.loc[valid["_style"] == "S", "RaceTime"]
+        time = freestyle.iloc[0] if not freestyle.empty else ""
+        time = time.strip() if isinstance(time, str) else ""
+        athlete = {
+            "_tappa": tappa,
+            "_order": order,
+            "Tappa": first["SessionName"] if has_sessions else "",
+            "Categoria": str(first["CategoryId"]).strip(),
+            "Sesso": str(first["Sex"]).strip(),
+            "Cognome": first["Surname"],
+            "Nome": first["Name"],
+            "Anno": first["BirthYear"],
+            "Societa": first["ClubName"],
+            "TempoSL": time,
+            # athletes without a freestyle time are the last among the ones with the same points
+            "_time": time_to_int(time) if time else float("inf"),
+        }
+        if program[tappa] <= set(valid["_race"]):
+            rows.append(_top_row(athlete, TOP_ALL_IN, valid))
+        best = [valid[valid["_length"] == length] for length in TOP_350_LENGTHS]
+        if all(not races.empty for races in best):
+            # the best combination: the race with more points for each distance
+            counted = pd.concat(
+                [races.loc[[races["_score"].idxmax()]] for races in best]
+            )
+            rows.append(_top_row(athlete, TOP_350, counted))
+
+    if not rows:
+        return pd.DataFrame(columns=columns)
+    out = pd.DataFrame(rows)
+    # sessions are kept in the order of the dataframe
+    out["_order"] = out.groupby("_tappa")["_order"].transform("min")
+    out["_ranking"] = out["Classifica"].map({TOP_ALL_IN: 0, TOP_350: 1})
+    groups = ["_order", "_tappa", "_ranking", "Categoria", "Sesso"]
+    out = out.sort_values(
+        by=groups + ["PuntiTotali", "_time"],
+        ascending=[True] * len(groups) + [False, True],
+        kind="stable",
+    )
+    out["Posizione"] = out.groupby(groups).cumcount() + 1
+    return out[columns].reset_index(drop=True)
+
+
+def multiple_jolly(df: pd.core.frame.DataFrame) -> pd.core.frame.DataFrame:
+    """
+    This function lists the athletes with more than one jolly race in the same session (tappa),
+    which is not allowed: only the first one is considered by top_rankings.
+
+    Parameters
+    ----------
+    df : pandas.core.frame.DataFrame
+        The GAS dataframe containing results.
+
+    Returns
+    -------
+    pandas.core.frame.DataFrame
+        One row for each athlete with more than one jolly in a session, with the columns
+        "Tappa" (only if the dataframe has the SessionName column), "Cognome", "Nome", "Societa"
+        and "Jolly" (the number of jolly races).
+    """
+    has_sessions = "SessionName" in df.columns
+    columns = (["Tappa"] if has_sessions else []) + [
+        "Cognome",
+        "Nome",
+        "Societa",
+        "Jolly",
+    ]
+    res = _individual_results(df)
+    res = res[is_jolly(res)]
+    rows = [
+        {
+            "Tappa": entries["SessionName"].iloc[0] if has_sessions else "",
+            "Cognome": entries["Surname"].iloc[0],
+            "Nome": entries["Name"].iloc[0],
+            "Societa": entries["ClubName"].iloc[0],
+            "Jolly": len(entries),
+        }
+        for _, entries in res.groupby(["_tappa", "_athlete"], sort=False)
+        if len(entries) > 1
+    ]
+    return pd.DataFrame(rows, columns=columns)
 
 
 def fill_categories(
@@ -448,7 +732,7 @@ def fill_categories(
         if len(categories) != 0:
             category = max(categories, key=lambda x: CATEGORY_PRIORITIES[x])
         else:
-            logging.warning(f"Non è stato possibile assegnare una categoria a {row}")
+            LOGGER.warning(f"Non è stato possibile assegnare una categoria a {row}")
 
         df.at[row.Index, "CategoriaVera"] = category
 
@@ -461,7 +745,7 @@ def fill_categories(
         print("\nIn particolare, gli atleti sono:")
         for athlete in counted:
             print(athlete)
-        print("")
+        print()
 
     df.columns = RELAY_SUBSCIPTION_COLUMNS
 
@@ -679,7 +963,7 @@ def generate_random_subscriptions_from_teams(
         sub_df[f"Gara{i}"] = ""
         sub_df[f"Tempo{i}"] = ""
     for i in range(n_races + 1, sub_df.columns.str.contains("Gara").sum() + 1):
-        sub_df.drop([f"Gara{i}", f"Tempo{i}"], axis=1, inplace=True)
+        sub_df = sub_df.drop([f"Gara{i}", f"Tempo{i}"], axis=1)
 
     for _, athlete in teams.iterrows():
         try:
@@ -700,7 +984,7 @@ def generate_random_subscriptions_from_teams(
                 sub_df.at[athlete_id, f"Gara{i + 1}"] = race
                 sub_df.at[athlete_id, f"Tempo{i + 1}"] = athlete["RaceTime"]
 
-    sub_df.drop(["Name"], axis=1, inplace=True)
+    sub_df = sub_df.drop(["Name"], axis=1)
 
     return sub_df
 
@@ -834,7 +1118,7 @@ def assing_random_series_and_lanes(
         for j, index in enumerate(df.index):
             sub_df.at[index, "Serie"] = n_serie
             sub_df.at[index, "Lane"] = n_lower_lane + j % 4
-            if j % 4 == 3 and not j == len(df) - 1:
+            if j % 4 == 3 and j != len(df) - 1:
                 n_serie += 1
         n_serie += 1
 

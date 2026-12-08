@@ -1,15 +1,20 @@
 """
 Script to generate a synthetic dataset for testing purposes. The dataset will
 contain data about athletes participating in swimming competitions.
+It is saved both as a CSV file (the GoAndSwim results export) and as a GoAndSwim
+file (GasX) containing the same results.
 """
 
 import argparse
 import random
 import uuid
+from pathlib import Path
+
 import pandas as pd
 from faker import Faker
 from tqdm import trange
-from pathlib import Path
+
+from gasx_writer import write_gasx
 from goanduisp.core import STYLES, get_category
 
 POSSIBLE_STYLES = list(STYLES.keys())
@@ -191,3 +196,9 @@ if __name__ == "__main__":
     df.to_csv(output_path, sep=";", index=False)
 
     print(f"Synthetic dataset generated and saved as '{output_path}'.")
+
+    # Save the same results as a GoAndSwim file
+    gasx_path = script_dir / "synthetic_race_data.GasX"
+    write_gasx(df, gasx_path)
+
+    print(f"Synthetic GoAndSwim file generated and saved as '{gasx_path}'.")

@@ -1,5 +1,5 @@
 # GOandUISP
-Script Python per la conversione di file _.xlsx_ da output GoAndSwim a input per il portale online UISP.
+Script Python per l'elaborazione dei risultati di GoAndSwim (letti direttamente dal file _.GasX_ della manifestazione) e per la creazione di file di input per il portale online UISP.
 
 ***
 
@@ -15,41 +15,93 @@ Per qualsiasi problema [scrivimi una mail](mailto:gregorio.berselli@studio.unibo
 
 ***
 
-## Accumuli
+## Sviluppo
+Il progetto usa [uv](https://docs.astral.sh/uv/) per gestire Python e le dipendenze (definite in *pyproject.toml*, versioni bloccate in *uv.lock*).
 
-### Preparare il file di input
-1. Creare un file excel (*<nome\>.xlsx*), e aprirlo con Excel. Questo file deve essere vuoto per il momento
-2. Una volta aperto il file, aprire il file _.GAS_ della manifestazione che si vuole convertire
-3. Selezionare le gare di interesse ed entrare in esse (tasto in basso a sinistra di GoAndSwim)
-4. Senza dover fare nulla, si dovrebbe essere sul primo atleta dell'elenco. A questo punto eseguire la combinazione di tasti _CTRL + C_ (copia)
-5. Andare nel file vuoto appena creato nella prima cella in alto a sinistra (la A1) ed eseguirle la combinazione di tasti _CTRL + V_ (incolla). In questo modo tutte le gare di interesse dovrebbero essere state copiate nel file Excel
-6. Salvare il file e chiuderlo
+```bash
+uv sync                                  # crea .venv con libreria e strumenti di sviluppo
+uv run python app/app.py                 # avvia l'applicazione
+uv run python test/generate_dataset.py   # genera i dati sintetici per i test
+uv run pytest                            # esegue i test
+uv run ruff check . && uv run ruff format --check .
+uv add <pacchetto>                       # aggiunge una dipendenza
+```
 
-__NOTA__: nel caso di atleti con più di un nome/cognome il programma chiederà di inserirli manualmente, comunicandovi tutti i dati che possiede di quel determinato atleta. Potete scrivere sia in maiuscolo che in minuscolo ed inserire spazi (per i nomi/cognomi multipli). Una volta inserito il nome/cognome multiplo richiesto, premere INVIO e ripetere l'azione ogni qualvolta richiesta dal programma. Al termine della procedura la finestra si chiuderà automaticamente.
+Per creare l'eseguibile Windows eseguire *build.bat*: richiede un Python installato da python.org, perché con i Python scaricati da uv PyInstaller non include Tcl/Tk e l'eseguibile non si avvia.
 
-Il file così creato dovrebbe presentarsi nel formato:
+***
 
-|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|
-|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|
-|ROSSI MARIO |2013   |M |EB1    |50	    |F	    |Aosta	    |34	|2	 |00'45"30 	 |00'47"10 	|1	|1  |T  |EB1 	|0	|0  |	 
-|ROSSI MARIO |2013   |M |EB1 	|100	|D	    |Aosta	    |27	|4	 |01'24"50 	 |01'24"80 	|1	|1	|T  |EB1 	|0	|0  | 
-|ROSSI MARIO |2013   |M |EB1 	|200	|R	    |Aosta	    |27	|4	 |01'24"50 	 |01'24"80 	|1	|1	|T  |EB1 	|0	|0	| 
-|ROSI MARIA  |2011   |F |EA2 	|100	|S	    |Catanzaro	|10	|1	 |01'16"00 	 |01'17"10 	|1	|1	|S  |EA2 	|0	|0	| 
-|ROSI MARIA  |2011   |F |EA2 	|100	|M	    |Catanzaro	|23	|3	 |01'24"00 	 |01'26"90 	|1	|1	|T  |EA2 	|0	|0	|
+## File di input
 
-oppure, nel caso siano presenti staffette nella manifestazione:
+### File GoAndSwim (_.GasX_)
+I risultati vengono letti direttamente dal file _.GasX_ della manifestazione, lo stesso che si apre con GoAndSwim: quando il programma chiede il file contenente i risultati basta selezionarlo, senza passare da Excel.
 
-|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|<!-- -->|
-|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|--------|
-|ROSSI MARIO |              |2013   |M |EB1 |50	    |Aosta	    |F	|34	|2	 |00'45"30 	 |00'47"10 	|1	|1  |T  |EB1 |0	|0  |	 
-|ROSSI MARIO |              |2013   |M |EB1 |100	|Aosta	    |D	|27	|4	 |01'24"50 	 |01'24"80 	|1	|1	|T  |EB1 |0	|0  | 
-|ROSSI MARIO |              |2013   |M |EB1 |200	|Aosta      |R	|27	|4	 |01'24"50 	 |01'24"80 	|1	|1	|T  |EB1 |0	|0	|
-|            |LOMBARDIA ASD	|0		|  |    |100    |           |M	|	|	 |00'30'00	|00'30"00	|1	|1	|T  |    |   | 	|					
-|ROSI MARIA  |              |2011   |F |EA2 |100	|Catanzaro	|S	|10	|1	 |01'16"00 	 |01'17"10 	|1	|1	|S  |EA2 |0	|0	| 
-|ROSI MARIA  |              |2011   |F |EA2 |100	|Catanzaro	|M	|23	|3	 |01'24"00 	 |01'26"90 	|1	|1	|T  |EA2 |0	|0	|
+- Il file viene aperto in sola lettura: il programma non lo modifica in alcun modo.
+- Vengono letti i risultati di tutte le gare, sia individuali che staffette.
+- Se il file contiene più sessioni (ad esempio le tappe di un circuito), l'applicazione chiede quali considerare: di default sono tutte selezionate, così da ottenere l'accumulo dell'intero circuito.
+- Nella classifica squadre i punti delle staffette vengono sommati a quelli della società di appartenenza: GoAndSwim registra ogni staffetta come una società a parte, con lo stesso nome seguito dalla lettera della squadra (es. _ROSSI NUOTO A_ e _ROSSI NUOTO B_ per le staffette di _ROSSI NUOTO_).
+
+Lo stesso vale per chi utilizza la libreria da Python:
+
+```python
+from goanduisp.io import import_df
+from goanduisp.gasx import read_sessions, read_results
+
+df = import_df("manifestazione.GasX")  # tutti i risultati
+tappe = read_sessions("manifestazione.GasX")  # elenco delle sessioni
+df = read_results(
+    "manifestazione.GasX", sessions=tappe["EventSessionId"].iloc[0]
+)  # una sola sessione
+```
+
+### File CSV o Excel
+Rimane possibile selezionare un file _.csv_ (separatore `;`) o _.xlsx_ contenente l'esportazione dei risultati di GoAndSwim, con la riga di intestazione. Le colonne sono le stesse che si ottengono leggendo il file _.GasX_ (`ClubName`, `Fullname`, `BirthYear`, `Sex`, `CategoryId`, `StyleId`, `Length`, `RaceTime`, `RaceStatus`, `CalculationFlag`, `Point`, `Point2`, ...), con i tempi nel formato `00'45"30`.
+
+***
+
+## YOUNG CHALLENGE: classifiche TOP ALL IN e TOP 350
+Il pulsante _Classifiche TOP 350 / ALL IN_ dell'applicazione (o lo script *races/young_challenge/top100.py*) produce i file *top_all_in.csv* e *top_350.csv*, con una classifica per ogni tappa, categoria e sesso. Si considerano le sole gare individuali.
+
+- **TOP ALL IN**: atleti con un tempo valido in tutte le gare individuali della tappa. Una squalifica, un'assenza o una mancata partenza escludono l'atleta da questa classifica. Il punteggio è la somma dei punti di tutte le gare.
+- **TOP 350**: atleti con un tempo valido in almeno un 50, un 100 e un 200, indipendentemente da ciò che accade nelle altre gare (gli atleti della TOP ALL IN compaiono quindi anche qui). Il punteggio è la somma dei punti del miglior 50, del miglior 100 e del miglior 200.
+- **Jolly**: la gara jolly di un atleta è quella contrassegnata con una `J` su GoAndSwim (nella colonna in cui compaiono la `T` dei tempi validi o la `A` degli assenti) e i suoi punti valgono doppio. Nella TOP 350 il raddoppio conta nella scelta della gara migliore. Se un atleta ha più di un jolly nella stessa tappa viene considerato solo il primo in ordine di programma e il programma lo segnala.
+- **Parità**: a parità di punti precede l'atleta con il tempo migliore nella prima gara a stile libero disputata; chi non ha gare a stile libero segue gli altri.
+
+Nei file, la colonna `Dettaglio` riporta le gare conteggiate con i relativi punti (`x2` indica il jolly).
 
 ***
 
 ## Generare automaticamente le categorie delle staffette
 In questo caso serviranno i due file forniti dal portale nazionale UISP, *<nome\>-dbmeeting.csv* e *<nome\>-staffette-dbmeeting.csv*.
 Se presenti nella cartella il programma produrrà in output il file *<nome\>-staffette.csv*.
+
+***
+
+## Convertire il resoconto delle iscrizioni del portale
+Il portale UISP esporta le iscrizioni in un unico file, *resoconto_iscrizioni_<numero\>_<data\>.csv*, con una riga per ogni iscrizione. Il pulsante _Converti Resoconto Iscrizioni_ dell'applicazione ne ricava i due file importabili su GoAndSwim, salvati nella cartella corrente:
+
+- *<numero\>-riepilogo-dbmeeting.csv*: le iscrizioni individuali, una riga per atleta;
+- *<numero\>-riepilogo-staffette.csv*: le staffette, una riga per squadra, con gli atleti in ordine di frazione seguiti dalle riserve.
+
+Il resoconto non contiene tutte le informazioni dei vecchi file, per cui:
+
+- **Sesso**: viene dedotto dal numero di gara. Il portale elenca ogni gara due volte, prima la femminile e poi la maschile: tra i due numeri della stessa gara il minore è assegnato alle femmine e il maggiore ai maschi. Chi è iscritto solo a gare che compaiono con un unico numero resta senza sesso e viene segnalato. Le "Mistaffette" sono indicate come miste (`X`).
+- **Cognome e nome**: nel resoconto sono nella stessa cella. Per gli atleti con più di due parole (es. _Degli Esposti Martina_, _Rossi Maria Vittoria_) l'applicazione chiede quale sia il cognome, proponendo una scelta.
+- **Codice della società e regione**: non sono presenti nel resoconto, le colonne `CodSocietà` e `Regione` restano vuote.
+
+I tempi sono convertiti nel formato `minuti secondi centesimi` (`2:08.00` diventa `2 8 0`, un tempo mancante `0 0 0`) e le gare nelle sigle di GoAndSwim (`200 Stile Libero` diventa `200 SL`, `4x50 Mistaffetta Mista` diventa `4x50 Misti`). Se un atleta ha più di cinque gare vengono aggiunte le colonne `Gara6`, `Tempo6` e così via. Al termine l'applicazione elenca ciò che non è riuscita a convertire (gare o tempi non riconosciuti, iscrizioni non confermate) e che va controllato a mano.
+
+La stessa conversione è disponibile in Python con le funzioni del modulo `goanduisp.portal`:
+
+```python
+from goanduisp.portal import (
+    convert_resoconto,
+    output_prefix,
+    read_resoconto,
+    save_dbmeeting,
+)
+
+file_name = "resoconto_iscrizioni_86_20261208_0210.csv"
+individuali, staffette, avvisi = convert_resoconto(read_resoconto(file_name))
+save_dbmeeting(individuali, staffette, output_prefix(file_name))
+```

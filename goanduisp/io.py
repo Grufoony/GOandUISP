@@ -4,30 +4,56 @@ This module contains functions to manage user input/output.
 Methods
 -------
     get_file_name: ask for a file and return its path or exit if no file is selected
-    import_df: import a DataFrame from a CSV or xlsx file
-    info: return the info string
+    import_df: import a DataFrame from a GasX, CSV or xlsx file
+    print_info: print the info string
+    print_counts: print the number of present and subscribed athletes
+    save_top_rankings: save the YOUNG CHALLENGE individual rankings, one file for each ranking
+    to_dbmeeting_subs: save the subscriptions in the DBMeeting format
 """
 
 import sys
-from tkinter import filedialog
+
 import pandas as pd
-from .core import get_counts
+
+from .core import TOP_350, TOP_ALL_IN, get_counts
+from .gasx import is_gasx, read_results
 from .version import __version_core__, __version_io__
 
+TOP_FILE_NAMES = {TOP_ALL_IN: "top_all_in.csv", TOP_350: "top_350.csv"}
+GASX_FILETYPES = [("GoAndSwim", ("*.GasX", "*.gasx", "*.GASX"))]
+CSV_FILETYPES = [("CSV", "*.csv")]
+# file types accepted as results: the GoAndSwim file itself or a table exported from it
+RESULT_FILETYPES = GASX_FILETYPES + [
+    ("CSV / Excel", ("*.csv", "*.xlsx")),
+    ("Tutti i file", "*.*"),
+]
 
-def get_file_name() -> str:
+
+def get_file_name(force_csv: bool = False) -> str:
     """
-    Ask for a CSV file and return its path or exit if no file is selected.
+    Ask for a file and return its path or exit if no file is selected.
+
+    Parameters
+    ----------
+    force_csv : bool, optional
+        If True only CSV files can be selected, otherwise GoAndSwim (GasX) files are proposed
+        first, followed by CSV and xlsx ones. By default False
 
     Returns
     -------
     str
         The path of the selected file.
     """
-    file_name = filedialog.askopenfilename(
-        title="Seleziona il file CSV da cui leggere i dati",
-        filetypes=[("CSV files", "*.csv")],
-    )
+    # imported here so that this module can be used where no graphical interface is available
+    from tkinter import filedialog
+
+    if force_csv:
+        title = "Seleziona il file CSV da cui leggere i dati"
+        filetypes = CSV_FILETYPES
+    else:
+        title = "Seleziona il file da cui leggere i dati"
+        filetypes = RESULT_FILETYPES
+    file_name = filedialog.askopenfilename(title=title, filetypes=filetypes)
     if not file_name:
         print("Nessun file selezionato, esco.")
         input("Premi un tasto qualsiasi per chiudere...")
@@ -37,18 +63,25 @@ def get_file_name() -> str:
 
 def import_df(file_name: str, header=0, sep=";") -> pd.DataFrame:
     """
-    Import a DataFrame from a CSV or xslx file.
+    Import a DataFrame from a GoAndSwim (GasX), CSV or xslx file.
 
     Parameters
     ----------
     file_name : str
         The path of the file to import.
+    header : int, optional
+        The row containing the column names (CSV and xlsx files only), by default 0
+    sep : str, optional
+        The column separator (CSV files only), by default ";"
 
     Returns
     -------
     pd.DataFrame
-        The imported DataFrame.
+        The imported DataFrame. For a GasX file it contains the results of all its sessions,
+        see goanduisp.gasx.read_results.
     """
+    if is_gasx(file_name):
+        return read_results(file_name)
     if file_name.endswith(".xlsx"):
         return pd.read_excel(file_name, header=header)
     else:
@@ -91,9 +124,32 @@ def print_counts(df: pd.DataFrame) -> None:
     None
     """
     count_df = get_counts(df)
-    print(f"Totale iscritti: {count_df['Totali'].sum()}")
+    print(f"Totale iscritti: {count_df['Iscritti'].sum()}")
     print(f"Totale presenti: {count_df['Presenti'].sum()}")
     print(count_df)
+
+
+def save_top_rankings(ranking: pd.DataFrame) -> dict:
+    """
+    Save the YOUNG CHALLENGE individual rankings in the current folder, one CSV file for each
+    ranking: "top_all_in.csv" and "top_350.csv".
+
+    Parameters
+    ----------
+    ranking : pd.DataFrame
+        The rankings computed by goanduisp.core.top_rankings.
+
+    Returns
+    -------
+    dict
+        The number of athletes saved in each file, with the file names as keys.
+    """
+    saved = {}
+    for name, file_name in TOP_FILE_NAMES.items():
+        df = ranking[ranking["Classifica"] == name].drop(columns="Classifica")
+        df.to_csv(file_name, index=False, sep=";")
+        saved[file_name] = len(df)
+    return saved
 
 
 def to_dbmeeting_subs(df: pd.DataFrame, file_name: str) -> None:

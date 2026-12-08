@@ -2,13 +2,12 @@
 
 Guida all'utilizzo dello script BSL.
 
-## Creazione del file di input
-Per iniziare, selezionare su Go And Swim le gare di interesse per andare a costruire le scquadre, per esempio i 50 Farfalla (è possibile anche selezionare tutte le gare, il filtro verrà inserito in seguito).
-Una volta selezionate le gare, entrarvi dentro con il tasto a forma di foglio in basso a sinistra, premere la combinazione di tasti *CTRL+C* sul primo atleta per copiare i dati e incollare (*CTRL+V*) su un foglio Excel vuoto.
-Salvare il file in formato *CSV - UTF8*.
+## File di input
+Il programma legge i risultati direttamente dal file *.GasX* di Go And Swim della manifestazione dalla quale costruire le squadre: non serve selezionare le gare, il filtro su distanza e stile viene chiesto in seguito.
+In alternativa è ancora possibile selezionare un file *CSV* contenente l'esportazione dei risultati.
 
 ## Utilizzo del programma
-Una volta avviato il programma, selezionare il file precedentemente creato e inserire i parametri richiesti:
+Una volta avviato il programma, selezionare il file *.GasX* e inserire i parametri richiesti:
 - Numero di squadre
 - Seed: numero intero positivo. Serve per poter ricreare le stesse identiche squadre random in caso di necessità.
 - Distanza

@@ -1,0 +1,49 @@
+[project]
+name = "GOandUISP"
+version = "2026.12.6"
+description = "Suite di utilities per GoAndSwim."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Gregorio Berselli" }]
+requires-python = ">=3.12"
+dependencies = [
+    "openpyxl",
+    "pandas",
+    "xlrd",
+]
+
+[project.urls]
+Homepage = "https://github.com/Grufoony/GOandUISP"
+
+[dependency-groups]
+# installed by default with `uv sync`
+dev = [
+    "faker",
+    "pytest",
+    "ruff",
+    "tqdm",
+]
+# only to build the Windows executable: `uv sync --group build`
+build = [
+    "pyinstaller",
+]
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "goanduisp"
+module-root = ""
+
+[tool.ruff]
+# the tests import their helpers (gasx_writer) from the test folder
+src = [".", "test"]
+
+[tool.ruff.lint.per-file-ignores]
+# every action of the app shows any error in a message box, instead of closing the window
+"app/app.py" = ["BLE001"]
+
+[tool.pytest.ini_options]
+testpaths = ["test"]
