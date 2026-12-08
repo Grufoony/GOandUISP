@@ -46,6 +46,8 @@ jobs:
   release:
     needs: build
     runs-on: windows-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -76,6 +78,3 @@ jobs:
           tag_name: v${{ steps.get_version.outputs.version }}
           name: "Release ${{ steps.get_version.outputs.version }}"
           files: dist_all/**/*
-          update_existing: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
