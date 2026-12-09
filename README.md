@@ -105,3 +105,24 @@ file_name = "resoconto_iscrizioni_86_20261208_0210.csv"
 individuali, staffette, avvisi = convert_resoconto(read_resoconto(file_name))
 save_dbmeeting(individuali, staffette, output_prefix(file_name))
 ```
+
+***
+
+## Ordinare le gare di un file GoAndSwim
+Dopo l'importazione delle iscrizioni GoAndSwim ha in programma una gara per ogni categoria e sesso, tutte con lo stesso numero d'ordine. Il pulsante _Ordina Gare (GoAndSwim)_ dell'applicazione le numera 10, 20, 30... direttamente nel file _.GasX_:
+
+1. si sceglie il file (e la tappa, se il file ne contiene più di una: ogni tappa è numerata a partire da 10);
+2. si mettono le gare (es. _800 SL_, _50 SL_, _50 RANA_...) nell'ordine in cui si disputano, con i pulsanti _Su_ e _Giù_;
+3. si sceglie come ordinare categorie e sessi all'interno di ogni gara: per categoria e poi per sesso (_M20 F_, _M20 M_, _M25 F_...) oppure per sesso e poi per categoria (tutte le femmine, poi tutti i maschi). Le categorie vanno dalla più giovane alla più anziana, i sessi nell'ordine femmine, maschi, misti.
+
+**GoAndSwim deve essere chiuso** mentre si esegue l'operazione. Prima di modificare il file il programma ne salva una copia nella stessa cartella (*<nome\>_backup_<data\>_<ora\>.GasX*): per annullare basta usare quella. Viene modificato soltanto il numero d'ordine delle gare della tappa scelta; se le serie erano già state composte andranno rigenerate in GoAndSwim.
+
+In Python:
+
+```python
+from goanduisp.gasx import race_order, read_races, reorder_races
+
+gare = race_order(read_races("manifestazione.GasX"))  # le gare, nell'ordine attuale
+ordine = ["800 SL", "50 SL", "50 RANA", "100 DORSO", "4X50 MISTI"]
+programma, copia = reorder_races("manifestazione.GasX", None, ordine)
+```

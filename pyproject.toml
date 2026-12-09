@@ -1,6 +1,6 @@
 [project]
 name = "GOandUISP"
-version = "2026.12.6"
+version = "2026.12.9"
 description = "Suite di utilities per GoAndSwim."
 readme = "README.md"
 license = "MIT"

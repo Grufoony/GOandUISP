@@ -3,13 +3,16 @@ This file contains the tests for the go_and_uisp.py module.
 """
 
 import hashlib
+import sqlite3
 import warnings
+from contextlib import closing
 from datetime import datetime
 
 import pandas as pd
 import pytest
 
-from gasx_writer import write_gasx
+from gasx_writer import EVENT_ID, SCHEMA, write_gasx
+from goanduisp import gasx
 from goanduisp.core import (
     TOP_350,
     TOP_ALL_IN,
@@ -25,7 +28,17 @@ from goanduisp.core import (
     time_to_int,
     top_rankings,
 )
-from goanduisp.gasx import RESULT_COLUMNS, is_gasx, read_results, read_sessions
+from goanduisp.gasx import (
+    RACE_COLUMNS,
+    RESULT_COLUMNS,
+    is_gasx,
+    race_order,
+    read_races,
+    read_results,
+    read_sessions,
+    reorder_races,
+    sort_races,
+)
 from goanduisp.io import import_df
 from goanduisp.portal import (
     RESOCONTO_COLUMNS,
@@ -1201,3 +1214,314 @@ def test_save_dbmeeting(resoconto_file, tmp_path):
     saved = save_dbmeeting(individual, relays.iloc[:0], "empty", tmp_path)
     assert list(saved) == [(tmp_path / "empty-riepilogo-dbmeeting.csv").as_posix()]
     assert not (tmp_path / "empty-riepilogo-staffette.csv").exists()
+
+
+# The program of a GoAndSwim file: a race for each category and sex, never ordered
+PROGRAM_CATEGORIES = [
+    # CategoryId, AgeMFrom, AgeFFrom
+    ("Y", 10, 9),
+    ("B14", 14, None),
+    ("O", 20, 20),
+]
+PROGRAM_RACES = [
+    # EventRaceId, session, PrgNr, RaceLevel, RaceCode, Length, StyleId, RelayTeamNr, category, sex
+    ("r1", "s1", 1, "D", "50 SL", 50, "S", 0, "O", "M"),
+    ("r2", "s1", 1, "D", "100 DORSO", 100, "D", 0, "O", "M"),
+    ("r3", "s1", 1, "D", "50 SL", 50, "S", 0, "Y", "M"),
+    ("r4", "s1", 1, "D", "4X50 MISTI", 50, "M", 4, "O", "X"),
+    ("r5", "s1", 1, "D", "50 SL", 50, "S", 0, "O", "F"),
+    # a category which is not in the file
+    ("r6", "s1", 1, "D", "50 SL", 50, "S", 0, "ZZ", "F"),
+    ("r7", "s1", 1, "D", "100 DORSO", 100, "D", 0, "Y", "F"),
+    # a race without code
+    ("r8", "s1", 1, "D", None, 200, "R", 0, "Y", "F"),
+    # heats and final of the same race: they keep their order
+    ("r9", "s1", 1, "F", "50 SL", 50, "S", 0, "Y", "F"),
+    ("r10", "s1", 0, "B", "50 SL", 50, "S", 0, "Y", "F"),
+    ("r11", "s1", 1, "D", "50 SL", 50, "S", 0, "B14", "M"),
+    # another session
+    ("r12", "s2", 7, "D", "50 SL", 50, "S", 0, "O", "M"),
+    ("r13", "s2", 3, "D", "100 DORSO", 100, "D", 0, "Y", "F"),
+]
+PROGRAM_ORDER = ["100 DORSO", "50 SL", "200 RANA", "4X50 MISTI"]
+
+
+@pytest.fixture(name="program_file")
+def fixture_program_file(tmp_path):
+    """A GoAndSwim file with the races of two sessions and three entries."""
+    file_name = tmp_path / "program.GasX"
+    with closing(sqlite3.connect(file_name)) as connection:
+        connection.executescript(SCHEMA)
+        connection.execute("INSERT INTO Event (EventId) VALUES (?)", (EVENT_ID,))
+        connection.executemany(
+            "INSERT INTO EventSession (EventSessionId, EventId, PrgNr, SessionName) "
+            "VALUES (?, ?, ?, ?)",
+            [("s1", EVENT_ID, 1, "Mattina"), ("s2", EVENT_ID, 2, "Pomeriggio")],
+        )
+        connection.executemany(
+            "INSERT INTO Category (CategoryId, CategoryName, AgeMFrom, AgeFFrom) "
+            "VALUES (?, ?, ?, ?)",
+            [
+                (category, category, male, female)
+                for category, male, female in PROGRAM_CATEGORIES
+            ],
+        )
+        for (
+            race_id,
+            session,
+            number,
+            level,
+            code,
+            length,
+            style,
+            relay,
+            category,
+            sex,
+        ) in PROGRAM_RACES:
+            # the final and the heats are the same race
+            connection.execute(
+                "INSERT OR IGNORE INTO Race (RaceId, RaceCode, CategoryId, Sex, Length, "
+                "StyleId, RelayTeamNr) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    f"race-{session}-{code}-{category}-{sex}",
+                    code,
+                    category,
+                    sex,
+                    length,
+                    style,
+                    relay,
+                ),
+            )
+            connection.execute(
+                "INSERT INTO EventRace (EventRaceId, EventId, RaceId, RaceLevel, PrgNr, "
+                "EventSessionId) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    race_id,
+                    EVENT_ID,
+                    f"race-{session}-{code}-{category}-{sex}",
+                    level,
+                    number,
+                    session,
+                ),
+            )
+        connection.executemany(
+            "INSERT INTO EventRaceMember (EventRaceMemberId, EventId, RaceId, RaceLevel, "
+            "InternalGroupNr, LaneNr) VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                ("m1", EVENT_ID, "race-s1-50 SL-O-M", "D", "", 0),
+                ("m2", EVENT_ID, "race-s1-50 SL-O-M", "D", None, None),
+                ("m3", EVENT_ID, "race-s2-50 SL-O-M", "D", "001", 3),
+            ],
+        )
+        connection.commit()
+    return file_name
+
+
+def _dump(file_name) -> dict:
+    """The content of every table of a GoAndSwim file, without the program numbers."""
+    with closing(sqlite3.connect(file_name)) as connection:
+        tables = [
+            name
+            for (name,) in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
+            )
+        ]
+        dump = {
+            table: pd.read_sql_query(f"SELECT * FROM {table}", connection)
+            for table in tables
+        }
+    dump["EventRace"] = dump["EventRace"].drop(columns="PrgNr")
+    return dump
+
+
+def _program(file_name) -> dict:
+    """The program number of each race stored in a GoAndSwim file."""
+    with closing(sqlite3.connect(file_name)) as connection:
+        return dict(connection.execute("SELECT EventRaceId, PrgNr FROM EventRace"))
+
+
+def test_read_races(program_file):
+    """
+    GIVEN: a GoAndSwim file with the races of two sessions
+    WHEN: the read_races function is called
+    THEN: it returns one row for each race, with the name shared by categories and sexes.
+    """
+    races = read_races(program_file)
+    assert list(races.columns) == RACE_COLUMNS
+    assert len(races) == len(PROGRAM_RACES)
+    assert set(read_races(program_file, "s2")["EventRaceId"]) == {"r12", "r13"}
+
+    races = read_races(program_file, "s1").set_index("EventRaceId")
+    assert len(races) == 11
+    # in program order: the heats have the lowest number
+    assert races.index[0] == "r10"
+    assert races["Race"].to_dict() == {
+        race[0]: race[4] or "200 RANA" for race in PROGRAM_RACES[:11]
+    }
+    assert races.loc[
+        "r1", ["CategoryId", "Sex", "CategoryAge", "Members", "InHeats"]
+    ].tolist() == [
+        "O",
+        "M",
+        20,
+        2,
+        0,
+    ]
+    # the age of the men, or the one of the women if there is none
+    assert races.loc["r3", "CategoryAge"] == 10
+    assert races.loc["r11", "CategoryAge"] == 14
+    assert pd.isna(races.loc["r6", "CategoryAge"])
+    assert read_races(program_file, "s2")["InHeats"].tolist() == [0, 1]
+
+    # the heats put "50 SL" first, the other races have the same number: by distance, relays last
+    assert race_order(read_races(program_file, "s1")) == [
+        "50 SL",
+        "100 DORSO",
+        "200 RANA",
+        "4X50 MISTI",
+    ]
+    assert race_order(read_races(program_file, "s2")) == ["100 DORSO", "50 SL"]
+
+
+def test_sort_races(program_file):
+    """
+    GIVEN: the races of a session and the order they are swum
+    WHEN: the sort_races function is called
+    THEN: the races are in that order, each one sorted by category and sex, numbered from 10.
+    """
+    races = read_races(program_file, "s1")
+    program = sort_races(races, PROGRAM_ORDER)
+    assert program["PrgNr"].tolist() == list(range(10, 120, 10))
+    assert set(program["OldPrgNr"]) == {0, 1}
+    # category (from the youngest, the unknown one last) and then sex (women, men, mixed)
+    assert program["EventRaceId"].tolist() == [
+        # 100 DORSO: Y F, O M
+        "r7",
+        "r2",
+        # 50 SL: Y F (heats, final), Y M, B14 M, O F, O M, ZZ F
+        "r10",
+        "r9",
+        "r3",
+        "r11",
+        "r5",
+        "r1",
+        "r6",
+        # 200 RANA and 4X50 MISTI
+        "r8",
+        "r4",
+    ]
+    assert program["Race"].tolist() == (
+        ["100 DORSO"] * 2 + ["50 SL"] * 7 + ["200 RANA", "4X50 MISTI"]
+    )
+
+    # sex and then category
+    program = sort_races(races, PROGRAM_ORDER, by_sex=True, start=1, step=1)
+    assert program["PrgNr"].tolist() == list(range(1, 12))
+    assert program["EventRaceId"].tolist() == [
+        "r7",
+        "r2",
+        # 50 SL: F (Y heats, Y final, O, ZZ), M (Y, B14, O)
+        "r10",
+        "r9",
+        "r5",
+        "r6",
+        "r3",
+        "r11",
+        "r1",
+        "r8",
+        "r4",
+    ]
+    # the given races are not changed
+    assert set(races["PrgNr"]) == {0, 1}
+
+    with pytest.raises(ValueError, match="mancano 200 RANA, 4X50 MISTI"):
+        sort_races(races, ["50 SL", "100 DORSO"])
+    with pytest.raises(ValueError, match="non sono in programma 400 SL"):
+        sort_races(races, [*PROGRAM_ORDER, "400 SL"])
+    with pytest.raises(ValueError, match="sono ripetute 50 SL"):
+        sort_races(races, [*PROGRAM_ORDER, "50 SL"])
+
+
+def test_reorder_races(program_file):
+    """
+    GIVEN: a GoAndSwim file with the races of two sessions
+    WHEN: the reorder_races function is called
+    THEN: the races of the session are numbered in the file, a copy of the original is saved
+        and nothing else changes.
+    """
+    original = program_file.read_bytes()
+    before = _dump(program_file)
+
+    program, backup = reorder_races(program_file, "s1", PROGRAM_ORDER)
+    assert program["PrgNr"].tolist() == list(range(10, 120, 10))
+    assert _program(program_file) == {
+        **dict(zip(program["EventRaceId"], program["PrgNr"])),
+        # the other session is not touched
+        "r12": 7,
+        "r13": 3,
+    }
+    assert read_races(program_file, "s1")["EventRaceId"].tolist() == (
+        program["EventRaceId"].tolist()
+    )
+
+    assert backup.parent == program_file.parent
+    assert backup.name.startswith("program_backup_") and backup.suffix == ".GasX"
+    assert backup.read_bytes() == original
+    after = _dump(program_file)
+    assert list(after) == list(before)
+    for table, content in before.items():
+        pd.testing.assert_frame_equal(after[table], content)
+
+    # the whole file as one program, without a copy
+    files = sorted(program_file.parent.iterdir())
+    program, backup = reorder_races(program_file, None, PROGRAM_ORDER, backup=False)
+    assert backup is None
+    assert sorted(program_file.parent.iterdir()) == files
+    assert sorted(_program(program_file).values()) == list(range(10, 140, 10))
+    assert program["EventRaceId"].tolist()[:3] == ["r13", "r7", "r2"]
+
+    # a second copy never replaces the first one
+    _, first = reorder_races(program_file, "s2", ["50 SL", "100 DORSO"])
+    _, second = reorder_races(program_file, "s2", ["50 SL", "100 DORSO"])
+    assert first != second and first.exists() and second.exists()
+
+
+def test_reorder_races_failure(program_file, tmp_path, monkeypatch):
+    """
+    GIVEN: an order which is not valid, or a file which cannot be changed
+    WHEN: the reorder_races function is called
+    THEN: it raises an error, the file is left as it was and no copy is kept.
+    """
+    original = program_file.read_bytes()
+    files = sorted(tmp_path.iterdir())
+
+    with pytest.raises(ValueError, match="mancano"):
+        reorder_races(program_file, "s1", ["50 SL"])
+    with pytest.raises(ValueError, match="non contiene gare"):
+        reorder_races(program_file, "missing session", [])
+
+    # the file is open in another program, which is changing it: IMMEDIATE lets the others
+    # read but not write, EXCLUSIVE does not even let them read
+    monkeypatch.setattr(gasx, "LOCK_TIMEOUT", 0.1)
+    for lock in ("IMMEDIATE", "EXCLUSIVE"):
+        with closing(sqlite3.connect(program_file, isolation_level=None)) as other:
+            other.execute(f"BEGIN {lock}")
+            with pytest.raises(ValueError, match="chiudere GoAndSwim"):
+                reorder_races(program_file, "s1", PROGRAM_ORDER)
+            other.execute("ROLLBACK")
+        assert sorted(tmp_path.iterdir()) == files
+
+    assert program_file.read_bytes() == original
+    assert sorted(tmp_path.iterdir()) == files
+
+    missing_file = tmp_path / "missing.GasX"
+    with pytest.raises(FileNotFoundError):
+        reorder_races(missing_file, None, PROGRAM_ORDER)
+    assert not missing_file.exists()
+
+    not_a_database = tmp_path / "old.GasX"
+    not_a_database.write_text("this is not a database", encoding="utf-8")
+    with pytest.raises(ValueError, match="old.GasX"):
+        reorder_races(not_a_database, None, PROGRAM_ORDER)
+    assert not_a_database.read_text(encoding="utf-8") == "this is not a database"
+    assert sorted(tmp_path.iterdir()) == sorted([*files, not_a_database])

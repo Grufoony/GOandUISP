@@ -17,8 +17,22 @@ from goanduisp.core import (
     time_to_int,
     top_rankings,
 )
-from goanduisp.gasx import is_gasx, read_results, read_sessions
-from goanduisp.io import CSV_FILETYPES, RESULT_FILETYPES, import_df, save_top_rankings
+from goanduisp.gasx import (
+    is_gasx,
+    race_order,
+    read_races,
+    read_results,
+    read_sessions,
+    reorder_races,
+    sort_races,
+)
+from goanduisp.io import (
+    CSV_FILETYPES,
+    GASX_FILETYPES,
+    RESULT_FILETYPES,
+    import_df,
+    save_top_rankings,
+)
 from goanduisp.portal import (
     INDIVIDUAL_FILE,
     ambiguous_names,
@@ -29,25 +43,27 @@ from goanduisp.portal import (
     split_name,
 )
 
-__version__ = "2026.12.6"
+__version__ = "2026.12.9"
 __author__ = "Gregorio Berselli"
 
 
-def ask_sessions(sessions: pd.DataFrame) -> list:
+def ask_sessions(sessions: pd.DataFrame, multiple: bool = True) -> list:
     """
-    Ask which sessions (tappe) of a GoAndSwim file have to be considered.
+    Ask which sessions (tappe) of a GoAndSwim file have to be considered, or which one if
+    `multiple` is not set.
     Returns the list of the selected EventSessionId, empty if the window is closed.
     """
     dialog = tk.Toplevel()
-    dialog.title("Seleziona le tappe")
+    dialog.title("Seleziona le tappe" if multiple else "Seleziona la tappa")
     tk.Label(
         dialog,
-        text="Il file contiene più tappe.\nSeleziona quelle da considerare:",
+        text="Il file contiene più tappe.\n"
+        + ("Seleziona quelle da considerare:" if multiple else "Seleziona la tappa:"),
         font=("Arial", 12),
     ).pack(padx=20, pady=(20, 10))
     listbox = tk.Listbox(
         dialog,
-        selectmode=tk.MULTIPLE,
+        selectmode=tk.MULTIPLE if multiple else tk.BROWSE,
         exportselection=False,
         font=("Arial", 12),
         width=50,
@@ -55,7 +71,7 @@ def ask_sessions(sessions: pd.DataFrame) -> list:
     )
     for row in sessions.itertuples():
         listbox.insert(tk.END, row.SessionName or f"Sessione {row.PrgNr}")
-    listbox.select_set(0, tk.END)
+    listbox.select_set(0, tk.END if multiple else 0)
     listbox.pack(padx=20)
 
     selected = []
@@ -407,6 +423,156 @@ def converti_resoconto():
     messagebox.showinfo("Successo", f"Iscrizioni salvate in:\n{files}")
 
 
+def ask_race_order(races: list, counts: dict):
+    """
+    Ask the order of the races of a session, and how the races with the same name have to be
+    sorted. `counts` has how many races (one for each category and sex) share each name.
+    Returns the names in the chosen order and True if the sex comes before the category, None if
+    the window is closed.
+    """
+    dialog = tk.Toplevel()
+    dialog.title("Ordine delle gare")
+    tk.Label(
+        dialog,
+        text="Metti le gare nell'ordine in cui si disputano:\n"
+        "seleziona una gara e spostala con Su e Giù.",
+        font=("Arial", 12),
+    ).pack(padx=20, pady=(20, 10))
+
+    order = list(races)
+    body = tk.Frame(dialog)
+    body.pack(padx=20)
+    listbox = tk.Listbox(
+        body,
+        selectmode=tk.BROWSE,
+        exportselection=False,
+        font=("Arial", 12),
+        width=30,
+        height=min(max(len(order), 5), 20),
+    )
+    listbox.grid(row=0, column=0, rowspan=2)
+
+    def show(selected: int):
+        listbox.delete(0, tk.END)
+        for position, race in enumerate(order, start=1):
+            listbox.insert(tk.END, f"{position}. {race}  ({counts[race]})")
+        listbox.select_set(selected)
+        listbox.see(selected)
+
+    def move(step: int):
+        selection = listbox.curselection()
+        if not selection:
+            return
+        source = selection[0]
+        target = source + step
+        if not 0 <= target < len(order):
+            return
+        order[source], order[target] = order[target], order[source]
+        show(target)
+
+    tk.Button(
+        body, text="Su", command=lambda: move(-1), font=("Arial", 12), width=6
+    ).grid(row=0, column=1, padx=(10, 0), sticky="s", pady=5)
+    tk.Button(
+        body, text="Giù", command=lambda: move(1), font=("Arial", 12), width=6
+    ).grid(row=1, column=1, padx=(10, 0), sticky="n", pady=5)
+    show(0)
+
+    tk.Label(
+        dialog,
+        text="Tra parentesi il numero di categorie e sessi di ogni gara,\n"
+        "che vengono ordinati per:",
+        font=("Arial", 12),
+    ).pack(padx=20, pady=(15, 5))
+    by_sex = tk.BooleanVar(dialog, value=False)
+    for text, value in (
+        ("categoria, poi sesso (M20 F, M20 M, M25 F, M25 M...)", False),
+        ("sesso, poi categoria (M20 F, M25 F... M20 M, M25 M...)", True),
+    ):
+        tk.Radiobutton(
+            dialog, text=text, value=value, variable=by_sex, font=("Arial", 12)
+        ).pack(padx=20, anchor="w")
+
+    confirmed = []
+
+    def confirm():
+        confirmed.append(True)
+        dialog.destroy()
+
+    buttons = tk.Frame(dialog)
+    buttons.pack(pady=20)
+    tk.Button(buttons, text="OK", command=confirm, font=("Arial", 12), width=10).grid(
+        row=0, column=0, padx=10
+    )
+    tk.Button(
+        buttons, text="Annulla", command=dialog.destroy, font=("Arial", 12), width=10
+    ).grid(row=0, column=1, padx=10)
+    dialog.grab_set()
+    dialog.wait_window()
+    return (order, by_sex.get()) if confirmed else None
+
+
+def ordina_gare():
+    file_path = filedialog.askopenfilename(
+        title="Seleziona il file GoAndSwim della manifestazione",
+        filetypes=GASX_FILETYPES,
+    )
+    if not file_path:
+        return
+    try:
+        sessions = read_sessions(file_path)
+        # a file with one session is a single program: None takes all its races
+        session = None
+        if len(sessions) > 1:
+            selected = ask_sessions(sessions, multiple=False)
+            if not selected:
+                return
+            session = selected[0]
+        races = read_races(file_path, session)
+    except Exception as e:
+        messagebox.showerror("Errore", f"Errore durante la lettura del file: {e}")
+        return
+    if races.empty:
+        messagebox.showwarning("Attenzione", "Il file non contiene gare da ordinare.")
+        return
+
+    choice = ask_race_order(race_order(races), races["Race"].value_counts().to_dict())
+    if choice is None:
+        return
+    order, by_sex = choice
+
+    try:
+        program = sort_races(races, order, by_sex)
+    except Exception as e:
+        messagebox.showerror("Errore", f"Errore durante l'ordinamento delle gare: {e}")
+        return
+    message = (
+        f"Le {len(program)} gare verranno numerate da {program['PrgNr'].iloc[0]} "
+        f"a {program['PrgNr'].iloc[-1]}.\n\n"
+        "Chiudere GoAndSwim prima di continuare.\n"
+        "Una copia del file originale verrà salvata nella stessa cartella."
+    )
+    if races["InHeats"].sum() > 0:
+        message += (
+            "\n\nATTENZIONE: le serie sono già state composte, "
+            "dopo il riordino andranno rigenerate in GoAndSwim."
+        )
+    if not messagebox.askokcancel("Conferma", message):
+        return
+
+    try:
+        program, backup = reorder_races(file_path, session, order, by_sex)
+    except Exception as e:
+        messagebox.showerror("Errore", f"Errore durante la scrittura del file: {e}")
+        return
+    messagebox.showinfo(
+        "Successo",
+        f"{len(program)} gare numerate da {program['PrgNr'].iloc[0]} "
+        f"a {program['PrgNr'].iloc[-1]}.\n"
+        f"Copia del file originale: '{backup.name}'",
+    )
+
+
 if __name__ == "__main__":
     root = tk.Tk()
     root.title(f"Go And UISP - App - v{__version__}@BETA")
@@ -493,21 +659,34 @@ if __name__ == "__main__":
     btn_combinata.grid(row=7, column=0, columnspan=2, padx=20, pady=20)
 
     # Horizontal line with text
-    label_portale = tk.Label(frame, text="Portale UISP", font=("Arial", 12))
-    label_portale.grid(row=8, column=0, sticky="w", padx=20)
+    label_preparazione = tk.Label(
+        frame, text="Preparazione Manifestazione", font=("Arial", 12)
+    )
+    label_preparazione.grid(row=8, column=0, sticky="w", padx=20)
 
     separator = tk.Frame(frame, height=2, width=250, bg="black")
     separator.grid(row=8, column=1, pady=10)
 
-    # Converter of the entries exported by the portal
+    # Converter of the entries exported by the UISP portal
     btn_resoconto = tk.Button(
         frame,
         text="Converti Resoconto Iscrizioni",
         command=converti_resoconto,
         font=("Arial", 12),
-        width=25,
+        width=24,
         height=2,
     )
-    btn_resoconto.grid(row=9, column=0, columnspan=2, padx=20, pady=20)
+    btn_resoconto.grid(row=9, column=0, padx=20, pady=20)
+
+    # Order of the races in the program of a GoAndSwim file
+    btn_ordina_gare = tk.Button(
+        frame,
+        text="Ordina Gare (GoAndSwim)",
+        command=ordina_gare,
+        font=("Arial", 12),
+        width=24,
+        height=2,
+    )
+    btn_ordina_gare.grid(row=9, column=1, padx=20, pady=20)
 
     root.mainloop()

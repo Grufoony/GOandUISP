@@ -60,6 +60,12 @@ CREATE TABLE ClubMember (
     CONSTRAINT ClubMember_PK PRIMARY KEY (ClubMemberId),
     FOREIGN KEY (AthleteId) REFERENCES Athlete(AthleteId),
     FOREIGN KEY (ClubId) REFERENCES Club(ClubId));
+CREATE TABLE Category (
+    CategoryId VARCHAR(32) not null, CategoryName VARCHAR(32) not null,
+    CategoryDescription VARCHAR(100) null, CodeM VARCHAR(10) null, CodeF VARCHAR(10) null,
+    CodeX VARCHAR(10) null, AgeMFrom int null, AgeMTo int null, AgeFFrom int null,
+    AgeFTo int null,
+    CONSTRAINT Category_PK PRIMARY KEY (CategoryId));
 CREATE TABLE Race (
     RaceId VARCHAR(32) not null, RaceCode VARCHAR(32) null, Description VARCHAR(150) null,
     RaceType CHAR(1) null, CategoryId VARCHAR(32) null, Sex CHAR(1) null, Length int null,
