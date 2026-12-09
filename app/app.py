@@ -18,8 +18,12 @@ from goanduisp.core import (
     top_rankings,
 )
 from goanduisp.gasx import (
+    HEAT_PAUSE,
+    estimate_heats,
+    format_duration,
     is_gasx,
     race_order,
+    read_entries,
     read_races,
     read_results,
     read_sessions,
@@ -31,6 +35,7 @@ from goanduisp.io import (
     GASX_FILETYPES,
     RESULT_FILETYPES,
     import_df,
+    save_estimate_pdf,
     save_top_rankings,
 )
 from goanduisp.portal import (
@@ -573,6 +578,155 @@ def ordina_gare():
     )
 
 
+def ask_estimate_options(lanes):
+    """
+    Ask how the heats have to be estimated: `lanes` is the number of lanes of the pool stored in
+    the file, None if there is none.
+    Returns the number of lanes, the seconds between two heats, and whether sexes and categories
+    swim together; None if the window is closed.
+    """
+    dialog = tk.Toplevel()
+    dialog.title("Stima delle serie")
+    fields = tk.Frame(dialog)
+    fields.pack(padx=20, pady=(20, 10))
+    values = {}
+    for row, (name, text, value) in enumerate(
+        (
+            ("lanes", "Corsie:", "" if lanes is None else lanes),
+            ("pause", "Pausa tra le serie (secondi):", HEAT_PAUSE),
+        )
+    ):
+        tk.Label(fields, text=text, font=("Arial", 12)).grid(
+            row=row, column=0, sticky="w", pady=5
+        )
+        values[name] = tk.StringVar(dialog, value=str(value))
+        tk.Entry(fields, textvariable=values[name], font=("Arial", 12), width=6).grid(
+            row=row, column=1, padx=(10, 0), pady=5
+        )
+
+    ignore_sex = tk.BooleanVar(dialog, value=False)
+    ignore_category = tk.BooleanVar(dialog, value=False)
+    for text, variable in (
+        ("Ignora il sesso (femmine e maschi nelle stesse serie)", ignore_sex),
+        ("Ignora le categorie (categorie nelle stesse serie)", ignore_category),
+    ):
+        tk.Checkbutton(dialog, text=text, variable=variable, font=("Arial", 12)).pack(
+            padx=20, anchor="w"
+        )
+
+    options = []
+
+    def confirm():
+        try:
+            chosen = int(values["lanes"].get()), int(values["pause"].get())
+        except ValueError:
+            chosen = (0, 0)
+        if chosen[0] < 1 or chosen[1] < 0:
+            messagebox.showerror(
+                "Errore",
+                "Indicare il numero di corsie (almeno 1) e i secondi di pausa "
+                "(0 o più) come numeri interi.",
+                parent=dialog,
+            )
+            return
+        options.extend([*chosen, ignore_sex.get(), ignore_category.get()])
+        dialog.destroy()
+
+    buttons = tk.Frame(dialog)
+    buttons.pack(pady=20)
+    tk.Button(buttons, text="OK", command=confirm, font=("Arial", 12), width=10).grid(
+        row=0, column=0, padx=10
+    )
+    tk.Button(
+        buttons, text="Annulla", command=dialog.destroy, font=("Arial", 12), width=10
+    ).grid(row=0, column=1, padx=10)
+    dialog.grab_set()
+    dialog.wait_window()
+    return tuple(options) or None
+
+
+def stima_serie():
+    file_path = filedialog.askopenfilename(
+        title="Seleziona il file GoAndSwim della manifestazione",
+        filetypes=GASX_FILETYPES,
+    )
+    if not file_path:
+        return
+    try:
+        sessions = read_sessions(file_path)
+        selected = None
+        if len(sessions) > 1:
+            selected = ask_sessions(sessions)
+            if not selected:
+                return
+        entries = read_entries(file_path, selected)
+    except Exception as e:
+        messagebox.showerror("Errore", f"Errore durante la lettura del file: {e}")
+        return
+    if entries.empty:
+        messagebox.showwarning("Attenzione", "Il file non contiene iscrizioni.")
+        return
+
+    lanes = entries["Lanes"].dropna()
+    options = ask_estimate_options(None if lanes.empty else int(lanes.mode().iloc[0]))
+    if options is None:
+        return
+    lanes, pause, ignore_sex, ignore_category = options
+    try:
+        estimate = estimate_heats(entries, lanes, pause, ignore_sex, ignore_category)
+    except Exception as e:
+        messagebox.showerror("Errore", f"Errore durante la stima delle serie: {e}")
+        return
+
+    notes = []
+    no_time = int(estimate["SenzaTempo"].sum())
+    if no_time:
+        notes.append(
+            f"{no_time} iscrizioni sono senza tempo: è stato usato "
+            "il tempo più lento della stessa gara."
+        )
+    races = entries.drop_duplicates("EventRaceId")
+    if races.duplicated(["EventSessionId", "PrgNr"]).any():
+        notes.append(
+            "Le gare non sono ancora state ordinate: "
+            "la colonna Inizio segue l'ordine in cui sono nel file."
+        )
+    subtitle = (
+        f"{pathlib.Path(file_path).name} - Corsie: {lanes} - "
+        f"Pausa tra le serie: {pause} secondi - "
+        f"Sessi {'insieme' if ignore_sex else 'separati'} - "
+        f"Categorie {'insieme' if ignore_category else 'separate'}"
+    )
+    disclaimer = (
+        "Inizio è il tempo trascorso dall'avvio della tappa. La stima si basa sui tempi "
+        "d'iscrizione: non considera le regole con cui GoAndSwim compone le serie, gli "
+        "assenti e i tempi morti tra una gara e l'altra."
+    )
+    try:
+        file_name = save_estimate_pdf(
+            estimate, subtitle=subtitle, notes=[*notes, disclaimer]
+        )
+    except Exception as e:
+        messagebox.showerror(
+            "Errore",
+            f"Errore durante il salvataggio della stima: {e}\n"
+            "Se il file PDF è aperto in un altro programma, chiuderlo e riprovare.",
+        )
+        return
+
+    totals = estimate.groupby("EventSessionId", sort=False, dropna=False).agg(
+        Tappa=("Tappa", "first"), Serie=("Serie", "sum"), Durata=("Durata", "sum")
+    )
+    summary = "\n".join(
+        f"{row.Tappa or 'Tappa'}: {row.Serie} serie, durata {format_duration(row.Durata)}"
+        for row in totals.itertuples()
+    )
+    messagebox.showinfo(
+        "Successo",
+        "\n\n".join([summary, *notes, f"Dettaglio salvato in '{file_name}'"]),
+    )
+
+
 if __name__ == "__main__":
     root = tk.Tk()
     root.title(f"Go And UISP - App - v{__version__}@BETA")
@@ -583,7 +737,7 @@ if __name__ == "__main__":
     btn_counts = tk.Button(
         frame, text="Conteggi", command=counts, font=("Arial", 12), width=20, height=2
     )
-    btn_counts.grid(row=0, column=0, columnspan=2, padx=20, pady=20)
+    btn_counts.grid(row=0, column=0, columnspan=2, padx=20, pady=10)
 
     btn_rank = tk.Button(
         frame,
@@ -593,7 +747,7 @@ if __name__ == "__main__":
         width=20,
         height=2,
     )
-    btn_rank.grid(row=1, column=0, padx=20, pady=20)
+    btn_rank.grid(row=1, column=0, padx=20, pady=10)
 
     btn_categorie_staffette = tk.Button(
         frame,
@@ -603,7 +757,7 @@ if __name__ == "__main__":
         width=20,
         height=2,
     )
-    btn_categorie_staffette.grid(row=1, column=1, padx=20, pady=20)
+    btn_categorie_staffette.grid(row=1, column=1, padx=20, pady=10)
 
     # Horizontal line with text
     label_yc = tk.Label(frame, text="Circuito YOUNG CHALLENGE", font=("Arial", 12))
@@ -620,7 +774,7 @@ if __name__ == "__main__":
         width=25,
         height=2,
     )
-    btn_top.grid(row=3, column=0, columnspan=2, padx=20, pady=20)
+    btn_top.grid(row=3, column=0, columnspan=2, padx=20, pady=10)
 
     # Horizontal line with text
     label_circuito = tk.Label(frame, text="Circuito SONO PRONTO", font=("Arial", 12))
@@ -638,7 +792,7 @@ if __name__ == "__main__":
         width=25,
         height=2,
     )
-    btn_sono_pronto.grid(row=5, column=0, columnspan=2, padx=20, pady=20)
+    btn_sono_pronto.grid(row=5, column=0, columnspan=2, padx=20, pady=10)
 
     # Horizontal line with text
     label_circuito = tk.Label(frame, text="Combinata degli Stili", font=("Arial", 12))
@@ -656,7 +810,7 @@ if __name__ == "__main__":
         width=25,
         height=2,
     )
-    btn_combinata.grid(row=7, column=0, columnspan=2, padx=20, pady=20)
+    btn_combinata.grid(row=7, column=0, columnspan=2, padx=20, pady=10)
 
     # Horizontal line with text
     label_preparazione = tk.Label(
@@ -676,7 +830,7 @@ if __name__ == "__main__":
         width=24,
         height=2,
     )
-    btn_resoconto.grid(row=9, column=0, padx=20, pady=20)
+    btn_resoconto.grid(row=9, column=0, padx=20, pady=10)
 
     # Order of the races in the program of a GoAndSwim file
     btn_ordina_gare = tk.Button(
@@ -687,6 +841,17 @@ if __name__ == "__main__":
         width=24,
         height=2,
     )
-    btn_ordina_gare.grid(row=9, column=1, padx=20, pady=20)
+    btn_ordina_gare.grid(row=9, column=1, padx=20, pady=10)
+
+    # Estimate of the heats and of the duration of a GoAndSwim file
+    btn_stima_serie = tk.Button(
+        frame,
+        text="Stima Serie e Tempi",
+        command=stima_serie,
+        font=("Arial", 12),
+        width=25,
+        height=2,
+    )
+    btn_stima_serie.grid(row=10, column=0, columnspan=2, padx=20, pady=10)
 
     root.mainloop()

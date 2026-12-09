@@ -9,7 +9,7 @@ Nella sottocartella *races* sono presenti cartelle per varie manifestazioni cont
 ***
 
 ## Ottenere l'eseguibile
-Lo script si può eseguire sulla piattaforma [Google Colab](https://colab.research.google.com/github/Grufoony/GOandUISP/blob/main/main.ipynb).
+L'applicazione per Windows si scarica dalla pagina delle [release](https://github.com/Grufoony/GOandUISP/releases/latest): il file *goanduisp-windows.zip* contiene l'eseguibile *goanduisp.exe*, che non richiede installazione.
 
 Per qualsiasi problema [scrivimi una mail](mailto:gregorio.berselli@studio.unibo.it).
 
@@ -126,3 +126,36 @@ gare = race_order(read_races("manifestazione.GasX"))  # le gare, nell'ordine att
 ordine = ["800 SL", "50 SL", "50 RANA", "100 DORSO", "4X50 MISTI"]
 programma, copia = reorder_races("manifestazione.GasX", None, ordine)
 ```
+
+***
+
+## Stimare le serie e la durata di una manifestazione
+Il pulsante _Stima Serie e Tempi_ dell'applicazione legge le iscrizioni e i tempi d'iscrizione da un file _.GasX_ (che non viene modificato) e stima quante serie verranno disputate e quanto dureranno. Nella finestra si indicano:
+
+- **Corsie**: il numero di corsie, proposto in base alla vasca indicata nel file;
+- **Pausa tra le serie**: i secondi tra la fine di una serie e la partenza della successiva (60 se non modificati);
+- **Ignora il sesso** e **Ignora le categorie**: per far nuotare nelle stesse serie femmine e maschi e/o le diverse categorie.
+
+La stima è calcolata così:
+
+1. gli iscritti alla stessa gara (es. _50 SL_) con la stessa categoria e lo stesso sesso, salvo che questi vengano ignorati, nuotano insieme: vengono ordinati per tempo d'iscrizione e divisi in serie che riempiono le corsie;
+2. una serie dura quanto il tempo d'iscrizione più lento che contiene, più la pausa;
+3. a chi è iscritto senza tempo viene attribuito il tempo più lento della stessa gara (di qualsiasi categoria e sesso); se nessuno ha un tempo, 2 minuti ogni 100 metri;
+4. le gare si susseguono nell'ordine del programma.
+
+Il risultato è salvato nel PDF *stima_serie.pdf*: per ogni tappa il totale di serie e durata, seguito da una tabella con una riga per ogni gruppo che nuota insieme (iscritti, iscritti senza tempo, numero di serie, inizio dall'avvio della tappa e durata). Il messaggio finale riporta serie e durata totali di ogni tappa.
+
+Si tratta di una stima: non tiene conto delle regole con cui GoAndSwim compone le serie (ad esempio il numero minimo di atleti per serie), degli assenti e dei tempi morti tra una gara e l'altra.
+
+In Python:
+
+```python
+from goanduisp.gasx import estimate_heats, format_duration, read_entries
+from goanduisp.io import save_estimate_pdf
+
+iscrizioni = read_entries("manifestazione.GasX")
+stima = estimate_heats(iscrizioni, lanes=8, pause=60, ignore_sex=True)
+print(stima["Serie"].sum(), format_duration(stima["Durata"].sum()))
+save_estimate_pdf(stima, "stima_serie.pdf")
+```
+

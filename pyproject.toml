@@ -8,6 +8,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Gregorio Berselli" }]
 requires-python = ">=3.12"
 dependencies = [
+    "fpdf2",
     "openpyxl",
     "pandas",
     "xlrd",
@@ -20,6 +21,7 @@ Homepage = "https://github.com/Grufoony/GOandUISP"
 # installed by default with `uv sync`
 dev = [
     "faker",
+    "pypdf",
     "pytest",
     "ruff",
     "tqdm",

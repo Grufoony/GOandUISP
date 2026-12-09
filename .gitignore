@@ -5,6 +5,7 @@ test.xlsx
 *riepilogo*
 *prova*
 *.csv
+*.pdf
 *.txt
 build/*
 dist/

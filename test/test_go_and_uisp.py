@@ -10,6 +10,7 @@ from datetime import datetime
 
 import pandas as pd
 import pytest
+from pypdf import PdfReader
 
 from gasx_writer import EVENT_ID, SCHEMA, write_gasx
 from goanduisp import gasx
@@ -29,17 +30,21 @@ from goanduisp.core import (
     top_rankings,
 )
 from goanduisp.gasx import (
+    ENTRY_COLUMNS,
     RACE_COLUMNS,
     RESULT_COLUMNS,
+    estimate_heats,
+    format_duration,
     is_gasx,
     race_order,
+    read_entries,
     read_races,
     read_results,
     read_sessions,
     reorder_races,
     sort_races,
 )
-from goanduisp.io import import_df
+from goanduisp.io import import_df, save_estimate_pdf
 from goanduisp.portal import (
     RESOCONTO_COLUMNS,
     ambiguous_names,
@@ -1525,3 +1530,305 @@ def test_reorder_races_failure(program_file, tmp_path, monkeypatch):
         reorder_races(not_a_database, None, PROGRAM_ORDER)
     assert not_a_database.read_text(encoding="utf-8") == "this is not a database"
     assert sorted(tmp_path.iterdir()) == sorted([*files, not_a_database])
+
+
+# The entries of a GoAndSwim file, in a pool with two lanes
+ENTRY_RACES = [
+    # EventRaceId, session, PrgNr, pool, RaceCode, Length, RelayTeamNr, category, sex, entry times
+    ("e1", "s1", 10, None, "50 SL", 50, 0, "Y", "F", ["003000", "999999", "004050"]),
+    ("e2", "s1", 20, None, "50 SL", 50, 0, "Y", "M", ["004520", "002800"]),
+    ("e3", "s1", 30, None, "50 SL", 50, 0, "O", "F", ["003500"]),
+    # a race without any entry time
+    ("e4", "s1", 40, None, "100 DORSO", 100, 0, "O", "M", ["", "000000", None]),
+    # a race in another pool
+    ("e5", "s1", 50, "p4", "4X50 MISTI", 50, 4, "O", "X", ["021000", "999999"]),
+    # a session without pool
+    ("e6", "s2", 10, None, "50 SL", 50, 0, "O", "M", ["003300"]),
+]
+
+
+@pytest.fixture(name="entries_file")
+def fixture_entries_file(tmp_path):
+    """A GoAndSwim file with the entries of two sessions."""
+    file_name = tmp_path / "entries.GasX"
+    with closing(sqlite3.connect(file_name)) as connection:
+        connection.executescript(SCHEMA)
+        connection.execute("INSERT INTO Event (EventId) VALUES (?)", (EVENT_ID,))
+        connection.executemany(
+            "INSERT INTO Pool (PoolId, NrOfLanes) VALUES (?, ?)", [("p2", 2), ("p4", 4)]
+        )
+        connection.executemany(
+            "INSERT INTO EventSession (EventSessionId, EventId, PrgNr, SessionName, PoolId) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [
+                ("s1", EVENT_ID, 1, "Mattina", "p2"),
+                ("s2", EVENT_ID, 2, "Pomeriggio", None),
+            ],
+        )
+        for (
+            race_id,
+            session,
+            number,
+            pool,
+            code,
+            length,
+            relay,
+            category,
+            sex,
+            times,
+        ) in ENTRY_RACES:
+            connection.execute(
+                "INSERT INTO Race (RaceId, RaceCode, CategoryId, Sex, Length, RelayTeamNr) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (race_id, code, category, sex, length, relay),
+            )
+            connection.execute(
+                "INSERT INTO EventRace (EventRaceId, EventId, RaceId, RaceLevel, PrgNr, "
+                "PoolId, EventSessionId) VALUES (?, ?, ?, 'D', ?, ?, ?)",
+                (race_id, EVENT_ID, race_id, number, pool, session),
+            )
+            connection.executemany(
+                "INSERT INTO EventRaceMember (EventRaceMemberId, EventId, RaceId, RaceLevel, "
+                "OfficialTime) VALUES (?, ?, ?, 'D', ?)",
+                [
+                    (f"{race_id}-{i}", EVENT_ID, race_id, time)
+                    for i, time in enumerate(times)
+                ],
+            )
+        connection.commit()
+    return file_name
+
+
+def _estimate(estimate: pd.DataFrame) -> list:
+    """The rows of an estimate, without the session."""
+    return estimate.drop(columns=["EventSessionId", "Tappa"]).to_numpy().tolist()
+
+
+def test_read_entries(entries_file):
+    """
+    GIVEN: a GoAndSwim file with the entries of two sessions
+    WHEN: the read_entries function is called
+    THEN: it returns one row for each entry, in program order, with the entry time in seconds.
+    """
+    original = entries_file.read_bytes()
+    entries = read_entries(entries_file)
+    assert list(entries.columns) == ENTRY_COLUMNS
+    assert len(entries) == 12
+    assert entries["EventRaceId"].tolist() == (
+        ["e1"] * 3 + ["e2"] * 2 + ["e3"] + ["e4"] * 3 + ["e5"] * 2 + ["e6"]
+    )
+    assert entries["SessionName"].tolist() == ["Mattina"] * 11 + ["Pomeriggio"]
+    assert entries.loc[0, ["Race", "CategoryId", "Sex", "PrgNr"]].tolist() == [
+        "50 SL",
+        "Y",
+        "F",
+        10,
+    ]
+    # an empty time, zero and 999999 are missing times
+    assert entries["Seconds"].fillna(-1).tolist() == [
+        30.0,
+        -1,
+        40.5,
+        45.2,
+        28.0,
+        35.0,
+        -1,
+        -1,
+        -1,
+        130.0,
+        -1,
+        33.0,
+    ]
+    # the meters of a relay are the ones of all its legs
+    assert entries["Distance"].tolist() == [50] * 6 + [100] * 3 + [200] * 2 + [50]
+    # the lanes of the pool of the race, or of the one of the session
+    assert entries["Lanes"].fillna(-1).tolist() == [2] * 9 + [4] * 2 + [-1]
+
+    assert len(read_entries(entries_file, "s1")) == 11
+    assert read_entries(entries_file, ["s2"])["EventRaceId"].tolist() == ["e6"]
+    assert entries_file.read_bytes() == original
+
+
+def test_estimate_heats(entries_file):
+    """
+    GIVEN: the entries of a session in a pool with two lanes
+    WHEN: the estimate_heats function is called
+    THEN: the entries of each race, category and sex fill the heats sorted by time, and a heat
+        lasts as its slowest time plus the pause.
+    """
+    entries = read_entries(entries_file, "s1")
+    estimate = estimate_heats(entries)
+    assert list(estimate.columns) == [
+        "EventSessionId",
+        "Tappa",
+        "Gara",
+        "Categoria",
+        "Sesso",
+        "Iscritti",
+        "SenzaTempo",
+        "Serie",
+        "Inizio",
+        "Durata",
+    ]
+    assert set(estimate["EventSessionId"]) == {"s1"}
+    assert set(estimate["Tappa"]) == {"Mattina"}
+    # race, category, sex, entries, without time, heats, start and duration in seconds
+    assert _estimate(estimate) == [
+        # 30"00 and 40"50, then the entry without time: the slowest 50 SL is 45"20
+        ["50 SL", "Y", "F", 3, 1, 2, 0, (41 + 60) + (46 + 60)],
+        ["50 SL", "Y", "M", 2, 0, 1, 207, 46 + 60],
+        ["50 SL", "O", "F", 1, 0, 1, 313, 35 + 60],
+        # no times at all: 2 minutes every 100 meters
+        ["100 DORSO", "O", "M", 3, 3, 2, 408, (120 + 60) * 2],
+        # the pool of this race has four lanes
+        ["4X50 MISTI", "O", "X", 2, 1, 1, 768, 130 + 60],
+    ]
+    assert estimate["Serie"].sum() == 7
+    assert estimate["Durata"].sum() == 958
+
+    # women and men of the same category together
+    estimate = estimate_heats(entries, ignore_sex=True)
+    assert "Sesso" not in estimate.columns
+    assert _estimate(estimate) == [
+        ["50 SL", "Y", 5, 1, 3, 0, (30 + 60) + (46 + 60) + (46 + 60)],
+        ["50 SL", "O", 1, 0, 1, 302, 95],
+        ["100 DORSO", "O", 3, 3, 2, 397, 360],
+        ["4X50 MISTI", "O", 2, 1, 1, 757, 190],
+    ]
+
+    # the categories of the same sex together
+    estimate = estimate_heats(entries, ignore_category=True)
+    assert "Categoria" not in estimate.columns
+    assert _estimate(estimate) == [
+        ["50 SL", "F", 4, 1, 2, 0, (35 + 60) + (46 + 60)],
+        ["50 SL", "M", 2, 0, 1, 201, 106],
+        ["100 DORSO", "M", 3, 3, 2, 307, 360],
+        ["4X50 MISTI", "X", 2, 1, 1, 667, 190],
+    ]
+
+    # everyone together
+    estimate = estimate_heats(entries, ignore_sex=True, ignore_category=True)
+    assert _estimate(estimate) == [
+        ["50 SL", 6, 1, 3, 0, (30 + 60) + (41 + 60) + (46 + 60)],
+        ["100 DORSO", 3, 3, 2, 297, 360],
+        ["4X50 MISTI", 2, 1, 1, 657, 190],
+    ]
+
+    # the given lanes replace the ones of the file, the pause can be changed
+    estimate = estimate_heats(entries, 8, 0, ignore_sex=True, ignore_category=True)
+    assert _estimate(estimate) == [
+        ["50 SL", 6, 1, 1, 0, 46],
+        ["100 DORSO", 3, 3, 1, 46, 120],
+        ["4X50 MISTI", 2, 1, 1, 166, 130],
+    ]
+
+
+def test_estimate_heats_sessions(entries_file):
+    """
+    GIVEN: the entries of two sessions, one of them without the lanes of the pool
+    WHEN: the estimate_heats function is called
+    THEN: the lanes have to be given, and each session starts from zero.
+    """
+    entries = read_entries(entries_file)
+    with pytest.raises(ValueError, match="numero di corsie"):
+        estimate_heats(entries)
+    with pytest.raises(ValueError, match="almeno 1"):
+        estimate_heats(entries, lanes=0)
+    with pytest.raises(ValueError, match="negativa"):
+        estimate_heats(entries, lanes=2, pause=-1)
+
+    estimate = estimate_heats(entries, lanes=2)
+    assert estimate["Tappa"].tolist() == ["Mattina"] * 5 + ["Pomeriggio"]
+    assert estimate["Inizio"].tolist() == [0, 207, 313, 408, 768, 0]
+    assert estimate.iloc[-1].tolist() == [
+        "s2",
+        "Pomeriggio",
+        "50 SL",
+        "O",
+        "M",
+        1,
+        0,
+        1,
+        0,
+        93,
+    ]
+    # the same race in two sessions is never put together
+    estimate = estimate_heats(entries, lanes=2, ignore_sex=True, ignore_category=True)
+    assert estimate[["EventSessionId", "Gara", "Iscritti"]].to_numpy().tolist() == [
+        ["s1", "50 SL", 6],
+        ["s1", "100 DORSO", 3],
+        ["s1", "4X50 MISTI", 2],
+        ["s2", "50 SL", 1],
+    ]
+
+    assert estimate_heats(entries.iloc[:0], lanes=2).empty
+
+    assert format_duration(0) == "0:00:00"
+    assert format_duration(59.2) == "0:01:00"
+    assert format_duration(3725) == "1:02:05"
+    assert format_duration(36861) == "10:14:21"
+
+
+def test_save_estimate_pdf(entries_file, tmp_path):
+    """
+    GIVEN: the estimate of the heats of two sessions
+    WHEN: the save_estimate_pdf function is called
+    THEN: it writes a PDF with the total and the table of each session.
+    """
+    estimate = estimate_heats(read_entries(entries_file), lanes=2)
+    file_name = tmp_path / "stima.pdf"
+    saved = save_estimate_pdf(
+        estimate,
+        file_name,
+        subtitle="Corsie: 2 - Pausa: 60 secondi",
+        notes=["Così è più lento.", "Simboli non latini: 游泳 €"],
+    )
+    assert saved == str(file_name)
+    assert file_name.read_bytes().startswith(b"%PDF-")
+
+    reader = PdfReader(file_name)
+    assert len(reader.pages) == 1
+    assert reader.pages[0].extract_text().splitlines() == [
+        "Stima delle serie e dei tempi",
+        "Corsie: 2 - Pausa: 60 secondi",
+        "Mattina",
+        "7 serie, durata stimata 0:15:58",
+        "Gara Categoria Sesso Iscritti Senza tempo Serie Inizio Durata",
+        "50 SL Y F 3 1 2 0:00:00 0:03:27",
+        "50 SL Y M 2 0 1 0:03:27 0:01:46",
+        "50 SL O F 1 0 1 0:05:13 0:01:35",
+        "100 DORSO O M 3 3 2 0:06:48 0:06:00",
+        "4X50 MISTI O X 2 1 1 0:12:48 0:03:10",
+        "Totale 11 5 7 0:15:58",
+        "Pomeriggio",
+        "1 serie, durata stimata 0:01:33",
+        "Gara Categoria Sesso Iscritti Senza tempo Serie Inizio Durata",
+        "50 SL O M 1 0 1 0:00:00 0:01:33",
+        "Totale 1 0 1 0:01:33",
+        "Così è più lento.",
+        # the fonts built in a PDF do not have these characters
+        "Simboli non latini: ?? ?",
+        "Pagina 1 di 1",
+    ]
+
+    # without the columns which were ignored, and on as many pages as needed
+    estimate = estimate_heats(
+        read_entries(entries_file, "s1"), ignore_sex=True, ignore_category=True
+    )
+    # 40 times a program of 6 heats and 847 seconds
+    long_estimate = pd.concat([estimate] * 40, ignore_index=True)
+    save_estimate_pdf(long_estimate, file_name, title="Prova")
+    reader = PdfReader(file_name)
+    assert len(reader.pages) == 3
+    header = "Gara Iscritti Senza tempo Serie Inizio Durata"
+    for number, page in enumerate(reader.pages, start=1):
+        lines = page.extract_text().splitlines()
+        # the header of the table is repeated on each page
+        assert header in lines
+        assert lines[-1] == f"Pagina {number} di 3"
+    assert reader.pages[0].extract_text().splitlines()[:3] == [
+        "Prova",
+        "Mattina",
+        "240 serie, durata stimata 9:24:40",
+    ]
+    assert "Totale 440 200 240 9:24:40" in reader.pages[2].extract_text().splitlines()

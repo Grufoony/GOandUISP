@@ -8,18 +8,34 @@ Methods
     print_info: print the info string
     print_counts: print the number of present and subscribed athletes
     save_top_rankings: save the YOUNG CHALLENGE individual rankings, one file for each ranking
+    save_estimate_pdf: save the estimate of the heats and of the duration of a program as a PDF
     to_dbmeeting_subs: save the subscriptions in the DBMeeting format
 """
 
 import sys
 
 import pandas as pd
+from fpdf import FPDF
+from fpdf.fonts import FontFace
 
 from .core import TOP_350, TOP_ALL_IN, get_counts
-from .gasx import is_gasx, read_results
+from .gasx import format_duration, is_gasx, read_results
 from .version import __version_core__, __version_io__
 
 TOP_FILE_NAMES = {TOP_ALL_IN: "top_all_in.csv", TOP_350: "top_350.csv"}
+ESTIMATE_FILE_NAME = "stima_serie.pdf"
+# Columns of the table of the estimate: title, relative width and alignment. "Categoria" and
+# "Sesso" are written only if the estimate has them.
+ESTIMATE_PDF_COLUMNS = {
+    "Gara": ("Gara", 30, "L"),
+    "Categoria": ("Categoria", 18, "C"),
+    "Sesso": ("Sesso", 12, "C"),
+    "Iscritti": ("Iscritti", 15, "R"),
+    "SenzaTempo": ("Senza tempo", 20, "R"),
+    "Serie": ("Serie", 12, "R"),
+    "Inizio": ("Inizio", 18, "R"),
+    "Durata": ("Durata", 18, "R"),
+}
 GASX_FILETYPES = [("GoAndSwim", ("*.GasX", "*.gasx", "*.GASX"))]
 CSV_FILETYPES = [("CSV", "*.csv")]
 # file types accepted as results: the GoAndSwim file itself or a table exported from it
@@ -150,6 +166,134 @@ def save_top_rankings(ranking: pd.DataFrame) -> dict:
         df.to_csv(file_name, index=False, sep=";")
         saved[file_name] = len(df)
     return saved
+
+
+class _EstimatePdf(FPDF):
+    """A PDF with the number of the page at the bottom of each one."""
+
+    def footer(self):
+        self.set_y(-12)
+        self.set_font("Helvetica", size=8)
+        self.set_text_color(110)
+        self.cell(0, 5, f"Pagina {self.page_no()} di {{nb}}", align="C")
+
+
+def _pdf_text(value) -> str:
+    """
+    The text of a value for the fonts built in a PDF, which have the Western European letters
+    only: any other character becomes a question mark. A missing value is empty.
+    """
+    if value is None or (not isinstance(value, str) and pd.isna(value)):
+        return ""
+    return str(value).encode("latin-1", "replace").decode("latin-1")
+
+
+def save_estimate_pdf(
+    estimate: pd.DataFrame,
+    file_name: str = ESTIMATE_FILE_NAME,
+    title: str = "Stima delle serie e dei tempi",
+    subtitle: str = "",
+    notes: list | None = None,
+) -> str:
+    """
+    Save the estimate of the heats and of the duration of a program as a PDF: for each session,
+    the total and a table with a row for each group of entries which swim together.
+
+    Parameters
+    ----------
+    estimate : pd.DataFrame
+        The estimate computed by goanduisp.gasx.estimate_heats.
+    file_name : str, optional
+        The path of the file to write. Default is "stima_serie.pdf" in the current folder.
+    title : str, optional
+        The title of the document.
+    subtitle : str, optional
+        A line written under the title, as the settings of the estimate.
+    notes : list of str, optional
+        The paragraphs written after the tables.
+
+    Returns
+    -------
+    str
+        The path of the file.
+    """
+    pdf = _EstimatePdf(format="A4")
+    pdf.set_title(_pdf_text(title))
+    pdf.set_margins(15, 15)
+    pdf.set_auto_page_break(True, margin=18)
+    pdf.add_page()
+
+    pdf.set_font("Helvetica", style="B", size=16)
+    pdf.multi_cell(0, 8, _pdf_text(title), new_x="LMARGIN", new_y="NEXT")
+    if subtitle:
+        pdf.set_font("Helvetica", size=10)
+        pdf.set_text_color(90)
+        pdf.multi_cell(0, 5, _pdf_text(subtitle), new_x="LMARGIN", new_y="NEXT")
+        pdf.set_text_color(0)
+
+    columns = [column for column in ESTIMATE_PDF_COLUMNS if column in estimate.columns]
+    aligns = [ESTIMATE_PDF_COLUMNS[column][2] for column in columns]
+    bold = FontFace(emphasis="BOLD")
+    for _, session in estimate.groupby("EventSessionId", sort=False, dropna=False):
+        heats = int(session["Serie"].sum())
+        duration = format_duration(session["Durata"].sum())
+        pdf.ln(6)
+        pdf.set_font("Helvetica", style="B", size=12)
+        pdf.multi_cell(
+            0,
+            6,
+            _pdf_text(session["Tappa"].iloc[0]) or "Programma",
+            new_x="LMARGIN",
+            new_y="NEXT",
+        )
+        pdf.set_font("Helvetica", size=11)
+        pdf.multi_cell(
+            0,
+            6,
+            f"{heats} serie, durata stimata {duration}",
+            new_x="LMARGIN",
+            new_y="NEXT",
+        )
+        pdf.ln(2)
+
+        pdf.set_font("Helvetica", size=9)
+        with pdf.table(
+            col_widths=[ESTIMATE_PDF_COLUMNS[column][1] for column in columns],
+            borders_layout="HORIZONTAL_LINES",
+            cell_fill_color=(242, 242, 242),
+            cell_fill_mode="ROWS",
+            line_height=5.5,
+            headings_style=bold,
+        ) as table:
+            row = table.row()
+            for column, align in zip(columns, aligns):
+                row.cell(ESTIMATE_PDF_COLUMNS[column][0], align=align)
+            for values in session[columns].itertuples(index=False):
+                row = table.row()
+                for column, value, align in zip(columns, values, aligns):
+                    if column in ("Inizio", "Durata"):
+                        value = format_duration(value)
+                    row.cell(_pdf_text(value), align=align)
+            totals = {
+                "Gara": "Totale",
+                "Iscritti": int(session["Iscritti"].sum()),
+                "SenzaTempo": int(session["SenzaTempo"].sum()),
+                "Serie": heats,
+                "Durata": duration,
+            }
+            row = table.row()
+            for column, align in zip(columns, aligns):
+                row.cell(str(totals.get(column, "")), align=align, style=bold)
+
+    if notes:
+        pdf.ln(6)
+        pdf.set_font("Helvetica", size=9)
+        pdf.set_text_color(60)
+        for note in notes:
+            pdf.multi_cell(0, 4.5, _pdf_text(note), new_x="LMARGIN", new_y="NEXT")
+            pdf.ln(1.5)
+    pdf.output(str(file_name))
+    return str(file_name)
 
 
 def to_dbmeeting_subs(df: pd.DataFrame, file_name: str) -> None:

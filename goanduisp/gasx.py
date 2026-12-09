@@ -17,8 +17,12 @@ Methods
     race_order: list the distinct races of a program, in their current order
     sort_races: put the races of a program in a given order and number them
     reorder_races: write the new order of the races in a GasX file
+    read_entries: list the entries of a GasX file, with their entry times
+    estimate_heats: estimate the number of heats and the duration of a program
+    format_duration: write a number of seconds as hours, minutes and seconds
 """
 
+import math
 import pathlib
 import shutil
 import sqlite3
@@ -184,6 +188,62 @@ RACE_COLUMNS = [
     "Members",
     "InHeats",
 ]
+# One row for each entry of the program, with the lanes of the pool of its race or session
+ENTRIES_QUERY = """
+SELECT
+    m.EventRaceMemberId,
+    er.EventRaceId,
+    er.EventSessionId,
+    s.SessionName,
+    er.PrgNr,
+    r.RaceCode,
+    r.Length,
+    r.StyleId,
+    r.RelayTeamNr,
+    r.CategoryId,
+    r.Sex,
+    m.OfficialTime,
+    COALESCE(p.NrOfLanes, ps.NrOfLanes) AS Lanes
+FROM EventRaceMember m
+JOIN EventRace er
+    ON er.EventId = m.EventId AND er.RaceId = m.RaceId AND er.RaceLevel IS m.RaceLevel
+LEFT JOIN Race r ON r.RaceId = m.RaceId
+LEFT JOIN EventSession s ON s.EventSessionId = er.EventSessionId
+LEFT JOIN Pool p ON p.PoolId = er.PoolId
+LEFT JOIN Pool ps ON ps.PoolId = s.PoolId
+ORDER BY s.PrgNr, er.PrgNr, er.rowid, m.rowid
+"""
+ENTRY_COLUMNS = [
+    "EventRaceMemberId",
+    "EventRaceId",
+    "EventSessionId",
+    "SessionName",
+    "PrgNr",
+    "Race",
+    "CategoryId",
+    "Sex",
+    "Distance",
+    "Seconds",
+    "Lanes",
+]
+ESTIMATE_COLUMNS = [
+    "EventSessionId",
+    "Tappa",
+    "Gara",
+    "Categoria",
+    "Sesso",
+    "Iscritti",
+    "SenzaTempo",
+    "Serie",
+    "Inizio",
+    "Durata",
+]
+# GoAndSwim stores this entry time when there is none
+NO_ENTRY_TIME = "999999"
+# Seconds between the end of a heat and the start of the next one
+HEAT_PAUSE = 60
+# Seconds for each meter of a race without any entry time (2 minutes every 100 meters)
+SECONDS_PER_METER = 1.2
 # Seconds to wait for a file which is being changed by another program
 LOCK_TIMEOUT = 2
 # Order of the sexes in the program: women, men, mixed
@@ -588,3 +648,171 @@ def reorder_races(
             "il file non è stato modificato."
         ) from error
     return program, backup_path
+
+
+def _entry_seconds(time) -> float:
+    """
+    Convert an entry time stored as "MMSSCC" into seconds. A missing time (empty, zero or the
+    "999999" GoAndSwim uses for it) becomes NaN.
+    """
+    if time is None or pd.isna(time):
+        return math.nan
+    digits = str(time).strip()
+    if not digits.isdigit() or digits == NO_ENTRY_TIME or int(digits) == 0:
+        return math.nan
+    digits = digits.zfill(6)
+    return int(digits[:-4]) * 60 + int(digits[-4:-2]) + int(digits[-2:]) / 100
+
+
+def read_entries(file_name, sessions=None) -> pd.DataFrame:
+    """
+    List the entries stored in a GasX file, both individual and relay ones, in program order.
+
+    Parameters
+    ----------
+    file_name : str or pathlib.Path
+        The path of the GasX file.
+    sessions : str or list of str, optional
+        The EventSessionId (or the list of them) of the sessions to keep, as returned by
+        read_sessions. By default the entries of all the sessions are returned.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row for each entry, with the columns listed in ENTRY_COLUMNS. "Race" is the name of
+        the race without category and sex ("50 SL"), "Distance" its meters (all the legs, for a
+        relay), "Seconds" the entry time (missing if there is none) and "Lanes" the number of
+        lanes of the pool (missing if the file does not have it).
+    """
+    df = _read_query(file_name, ENTRIES_QUERY)
+    # an entry is stored only once: a duplicate can only come from a join
+    df = df.drop_duplicates(subset="EventRaceMemberId")
+    if sessions is not None:
+        if isinstance(sessions, str):
+            sessions = [sessions]
+        df = df[df["EventSessionId"].isin(list(sessions))]
+    df = df.reset_index(drop=True)
+
+    df["Race"] = [
+        _race_name(*row)
+        for row in zip(df["RaceCode"], df["Length"], df["StyleId"], df["RelayTeamNr"])
+    ]
+    legs = pd.to_numeric(df["RelayTeamNr"], errors="coerce").fillna(0).clip(lower=1)
+    df["Distance"] = pd.to_numeric(df["Length"], errors="coerce") * legs
+    df["Seconds"] = df["OfficialTime"].map(_entry_seconds).astype(float)
+    df["Lanes"] = pd.to_numeric(df["Lanes"], errors="coerce")
+    return df[ENTRY_COLUMNS]
+
+
+def estimate_heats(
+    entries: pd.DataFrame,
+    lanes: int | None = None,
+    pause: float = HEAT_PAUSE,
+    ignore_sex: bool = False,
+    ignore_category: bool = False,
+) -> pd.DataFrame:
+    """
+    Estimate the number of heats and the duration of a program from its entries.
+
+    The entries of a race with the same category and sex swim together, sorted by entry time and
+    split into heats which fill the lanes. A heat lasts as its slowest entry time (rounded up to
+    the second) plus the pause before the next one. An entry without time counts as the slowest
+    time of the same race, in any category and sex; 2 minutes every 100 meters if the race has no
+    times at all. The races follow the order of the entries, which is the one of the program.
+
+    It is an estimate: the rules GoAndSwim follows to make the heats and the athletes who do not
+    show up are not considered.
+
+    Parameters
+    ----------
+    entries : pd.DataFrame
+        The entries, as returned by read_entries.
+    lanes : int, optional
+        The number of lanes. By default it is the one of the pool stored in the file.
+    pause : float, optional
+        The seconds between the end of a heat and the start of the next one. Default is 60.
+    ignore_sex : bool, optional
+        Women and men swim together. Default is False.
+    ignore_category : bool, optional
+        The categories swim together. Default is False.
+
+    Returns
+    -------
+    pd.DataFrame
+        One row for each group of entries which swim together, in program order, with the
+        columns listed in ESTIMATE_COLUMNS (without "Categoria" and "Sesso" if they are ignored).
+        "Inizio" has the seconds from the start of the session and "Durata" the seconds the
+        heats take.
+
+    Raises
+    ------
+    ValueError
+        If the number of lanes or the pause is not valid, or if the number of lanes is neither
+        given nor stored in the file.
+    """
+    if pause < 0:
+        raise ValueError("La pausa tra le serie non può essere negativa.")
+    if lanes is not None and lanes < 1:
+        raise ValueError("Il numero di corsie deve essere almeno 1.")
+    if lanes is None and (entries["Lanes"].isna() | (entries["Lanes"] < 1)).any():
+        raise ValueError(
+            "Il file non contiene il numero di corsie della vasca: va indicato."
+        )
+
+    seconds = entries["Seconds"]
+    slowest = seconds.groupby(entries["Race"]).transform("max")
+    by_distance = (entries["Distance"] * SECONDS_PER_METER).fillna(
+        100 * SECONDS_PER_METER
+    )
+    entries = entries.assign(
+        _seconds=seconds.fillna(slowest).fillna(by_distance),
+        _no_time=seconds.isna(),
+        _lanes=entries["Lanes"] if lanes is None else lanes,
+    )
+
+    keys = ["EventSessionId", "Race"]
+    columns = list(ESTIMATE_COLUMNS)
+    if ignore_category:
+        columns.remove("Categoria")
+    else:
+        keys.append("CategoryId")
+    if ignore_sex:
+        columns.remove("Sesso")
+    else:
+        keys.append("Sex")
+
+    rows = []
+    clock = {}
+    for _, group in entries.groupby(keys, sort=False, dropna=False):
+        first = group.iloc[0]
+        size = int(first["_lanes"])
+        times = sorted(group["_seconds"])
+        duration = sum(
+            math.ceil(max(times[i : i + size])) + pause
+            for i in range(0, len(times), size)
+        )
+        session = first["EventSessionId"]
+        session = None if pd.isna(session) else session
+        start = clock.get(session, 0)
+        clock[session] = start + duration
+        rows.append(
+            {
+                "EventSessionId": session,
+                "Tappa": first["SessionName"],
+                "Gara": first["Race"],
+                "Categoria": first["CategoryId"],
+                "Sesso": first["Sex"],
+                "Iscritti": len(group),
+                "SenzaTempo": int(group["_no_time"].sum()),
+                "Serie": math.ceil(len(times) / size),
+                "Inizio": start,
+                "Durata": duration,
+            }
+        )
+    return pd.DataFrame(rows, columns=columns)
+
+
+def format_duration(seconds: float) -> str:
+    """Write a number of seconds as hours, minutes and seconds: 3725 becomes "1:02:05"."""
+    seconds = math.ceil(seconds)
+    return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
