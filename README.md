@@ -54,6 +54,14 @@ df = read_results(
 )  # una sola sessione
 ```
 
+Per tenere solo il miglior tempo valido di ciascun atleta per distanza e stile, anche su più tappe, si può usare `groupdata(df, keep_best_time=True)`. Questa opzione scarta anche i tempi nulli, mancanti o non leggibili, ad esempio `00'00"00` e `NT`. In caso di parità vale il primo risultato. I punti e l'eventuale jolly sono quelli della prova selezionata. Senza questa opzione si contano tutte le prove con stato valido.
+
+```python
+from goanduisp.core import groupdata
+
+risultati = groupdata(df, keep_best_time=True)
+```
+
 ### File CSV o Excel
 Rimane possibile selezionare un file _.csv_ (separatore `;`) o _.xlsx_ contenente l'esportazione dei risultati di GoAndSwim, con la riga di intestazione. Le colonne sono le stesse che si ottengono leggendo il file _.GasX_ (`ClubName`, `Fullname`, `BirthYear`, `Sex`, `CategoryId`, `StyleId`, `Length`, `RaceTime`, `RaceStatus`, `CalculationFlag`, `Point`, `Point2`, ...), con i tempi nel formato `00'45"30`.
 

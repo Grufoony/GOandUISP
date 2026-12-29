@@ -273,6 +273,7 @@ def groupdata(
     by_points: bool = False,
     use_jolly: bool = False,
     filterRace: str | None = None,
+    keep_best_time: bool = False,
 ) -> pd.core.frame.DataFrame:
     """
     This function takes a dataframe as input and returns a new dataframe with the correct
@@ -287,6 +288,10 @@ def groupdata(
         by default False
     use_jolly : bool, optional
         If True, the points of the jolly races (see is_jolly) count double, by default False
+    keep_best_time : bool, optional
+        If True, keep only the fastest valid result per athlete, distance and style across
+        the supplied sessions. Ignore zero or malformed times and keep the first result on
+        a tie. By default, count every result with a valid status.
 
     Returns
     -------
@@ -327,14 +332,26 @@ def groupdata(
     # replacing style names
     df = df.replace({"StyleId": STYLES})
     df["Race"] = df["Length"].astype(str) + " " + df["StyleId"]
+    athlete = ["Name", "Surname", "BirthYear", "Sex", "CategoryId", "ClubName"]
+    if keep_best_time:
+        # GoAndSwim exports MM'SS"CC. A valid status alone does not guarantee a time.
+        times = df["RaceTime"].astype("string").str.strip()
+        timed = times.str.fullmatch("[0-9]{1,2}'[0-5][0-9]\"[0-9]{2}", na=False)
+        # Concatenated exports can share row labels. Select the entire winning row
+        # so that the points and jolly flag always come from the same attempt.
+        df = df[timed].reset_index(drop=True)
+        df["_time"] = df["RaceTime"].map(time_to_int)
+        df = df[df["_time"] > 0]
+        # Preserve the order in which each race first appeared.
+        best = df.groupby(athlete + ["Race"], sort=False)["_time"].idxmin()
+        df = df.loc[best]
     # groupby races and times, i.e. get unique athletes
-    df = df.groupby(["Name", "Surname", "BirthYear", "Sex", "CategoryId", "ClubName"])[
-        ["Race", "RaceTime", "Point", "Jolly"]
-    ].agg(list)
+    df = df.groupby(athlete)[["Race", "RaceTime", "Point", "Jolly"]].agg(list)
 
     # creates empty output database with columns' names
     out_columns = ["Cognome", "Nome", "Anno", "Sesso"]
-    for i in range(df["Race"].apply(len).max()):
+    max_races = max(map(len, df["Race"]), default=0)
+    for i in range(max_races):
         out_columns.append("Gara" + str(i + 1))
         out_columns.append("Tempo" + str(i + 1))
     out_columns.append("Societa")
@@ -346,6 +363,8 @@ def groupdata(
     out_df["Sesso"] = df.index.get_level_values("Sex")
     out_df["Societa"] = df.index.get_level_values("ClubName")
     out_df["Categoria"] = df.index.get_level_values("CategoryId")
+    if out_df.empty:
+        out_df["GareDisputate"] = 0
 
     for athlete_index, row in enumerate(df.itertuples()):
         for index, race in enumerate(zip(row.Race, row.RaceTime)):
@@ -353,16 +372,19 @@ def groupdata(
             out_df.loc[athlete_index, "Tempo" + str(index + 1)] = race[1]
         out_df.loc[athlete_index, "GareDisputate"] = index + 1
 
-    if filterRace is not None:
+    if by_points or filterRace is not None:
         out_df["TempoFiltro"] = ""
+    if filterRace is not None:
         for row in out_df.itertuples():
-            for i in range(1, df["RaceTime"].apply(len).max() + 1):
+            for i in range(1, max_races + 1):
                 if filterRace in str(getattr(row, f"Gara{i}")):
                     out_df.at[row.Index, "TempoFiltro"] = getattr(row, f"Tempo{i}")
                     break
 
     if by_points:
         out_df["PuntiTotali"] = 0
+        if out_df.empty:
+            return out_df.set_index(["Categoria", "Sesso"])[GROUPBY_RESUME_COLUMNS]
         for athlete_index, row in enumerate(df.itertuples()):
             i = 0
             for points, jolly in zip(row.Point, row.Jolly):
